@@ -240,6 +240,15 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Started At */
+            started_at?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
             /** Progress */
             progress?: {
                 [key: string]: unknown;

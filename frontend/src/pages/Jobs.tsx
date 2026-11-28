@@ -46,6 +46,8 @@ export default function Jobs() {
               <th>Details</th>
               <th>Status</th>
               <th>Created</th>
+              <th>Started</th>
+              <th>Finished</th>
               <th>Progress</th>
             </tr>
           </thead>
@@ -61,6 +63,8 @@ export default function Jobs() {
                   </span>
                 </td>
                 <td>{formatDateTime(j.created_at)}</td>
+                <td>{j.started_at ? formatDateTime(j.started_at) : '—'}</td>
+                <td>{j.finished_at ? formatDateTime(j.finished_at) : '—'}</td>
                 <td>
                   {progressText(j.progress)}
                   {j.error && <div style={{ color: 'var(--err-text)' }}>{j.error}</div>}

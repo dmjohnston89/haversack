@@ -14,7 +14,7 @@ export function formatBytes(bytes: number): string {
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return 'never'
-  // The API sends naive UTC timestamps; treat them as UTC.
+  // The API sends UTC timestamps with a "Z" suffix; a value without an offset is still read as UTC.
   const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`)
   return d.toLocaleString()
 }

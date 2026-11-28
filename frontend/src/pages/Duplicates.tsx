@@ -9,6 +9,7 @@ import styles from './Duplicates.module.css'
 const PAGE_SIZE = 100
 const KINDS = ['mesh', 'slicer_project', 'sliced', 'archive', 'image', 'doc', 'other']
 const MB = 1024 * 1024
+const SORT_KEYS: readonly SortKey[] = ['wasted', 'size', 'count']
 
 async function unwrap<T>(p: Promise<{ data?: T; error?: unknown }>): Promise<T> {
   const { data, error } = await p
@@ -22,7 +23,8 @@ export default function Duplicates() {
   const kind = params.get('kind') ?? ''
   const minMb = params.get('min_mb') ?? ''
   const pair = params.get('pair') ?? ''
-  const sort = (params.get('sort') ?? 'wasted') as SortKey
+  const rawSort = params.get('sort')
+  const sort: SortKey = SORT_KEYS.includes(rawSort as SortKey) ? (rawSort as SortKey) : 'wasted'
   const page = Math.max(1, Number(params.get('page') ?? '1') || 1)
 
   // Changing any filter resets to page 1; empty values are dropped from the URL.

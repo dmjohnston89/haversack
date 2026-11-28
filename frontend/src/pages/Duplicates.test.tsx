@@ -48,11 +48,11 @@ function mockFetch(overrides: Record<string, unknown> = {}) {
   )
 }
 
-function renderPage() {
+function renderPage(path = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[path]}>
         <Duplicates />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -95,5 +95,14 @@ describe('Duplicates page', () => {
       expect(calls.some((u) => u.includes('pair_a=nas%3ADragons') && u.includes('pair_b=downloads%3ADragons'))).toBe(true)
     })
     expect(screen.getByRole('link', { name: 'Download CSV' })).toHaveAttribute('href', '/api/dupes/export.csv')
+  })
+
+  it('falls back to sorting by wasted space for an unknown ?sort value', async () => {
+    renderPage('/?sort=bogus')
+    await screen.findByRole('row', { name: /ancient_dragon\.stl/ })
+    const calls = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as Request).url)
+    const groupCalls = calls.filter((u) => u.includes('/api/dupes/groups'))
+    expect(groupCalls.length).toBeGreaterThan(0)
+    expect(groupCalls.every((u) => u.includes('sort=wasted') && !u.includes('bogus'))).toBe(true)
   })
 })
