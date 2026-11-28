@@ -1,0 +1,14 @@
+﻿# Personal config and data: never commit
+haversack.toml
+.haversack-data/
+*.db
+*.db-wal
+*.db-shm
+.env
+# Python
+__pycache__/
+.venv/
+*.egg-info/
+# Node
+node_modules/
+dist/
