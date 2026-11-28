@@ -33,7 +33,7 @@ Users: the owner (full control) and a couple of friends (read-only browsing), re
 **Non-goals (for now)**
 - Physical cleanup of duplicates. This is milestone 8: a separate, dry-run-first tool, approved item by item.
 - Sending jobs to printers or controlling them.
-- Required AI or LLM tagging. An optional LLM pass may come later. Nothing may depend on it.
+- Required AI. AI assist (section 9b) is optional and off by default. Nothing may depend on it.
 - Multi-user accounts, sharing or permissions beyond owner/viewer.
 - Mobile apps. A responsive web UI is enough.
 
@@ -226,7 +226,7 @@ Each step records the rule ids that fired, so the UI can show why a file is wher
 - **Print type:** resin if `.lys`/`.chitubox`/presupported/a resin sliced file is present; FDM if the file came from a known FDM area; otherwise `either`.
 - **Purchased:** true if the model came from the curated set, or via its release.
 - **Thumbnail:** an image file in the model's folder tree (product thumbnails, renders) first, rendered only if none exists.
-- Each suggestion stores confidence, rule id and a one-line explanation. An optional LLM suggester can be added later as another rule source. Nothing requires it.
+- Each suggestion stores confidence, rule id and a one-line explanation. AI assist (section 9b) is an optional extra source of suggestions. Nothing requires it.
 
 ### 8.5 Review inbox (owner only)
 - The unit is a **candidate model**: proposed name, creator, release, category, tags, variants, a file tree, thumbnail, and why each was suggested.
@@ -259,8 +259,49 @@ Each step records the rule ids that fired, so the UI can show why a file is wher
 - **Later:**
   - Home Assistant print-log entries: a token-authenticated endpoint and HA automation docs.
   - Linking categories to D&D 5e SRD monster names: the SRD is CC-BY-4.0, so the list can ship with attribution.
-  - The optional LLM suggester.
   - Chunked UI upload.
+
+## 9a. Settings UI (owner only)
+
+There is one Settings area in the React app. The config file supplies defaults and bootstrap values. The UI edits everything that is safe to change at runtime, and changes are stored in the DB.
+
+- **Sources:** list the roots, with path (must be a mounted container path, validated), kind, priority, include/exclude globs, extension allowlist, and enabled. Add or disable a root. "Scan now" per root, with last scan time and counts.
+- **Rules:** view, enable/disable, edit, export and import the rules (token lists, path rules, creator aliases, normalizers), each showing how many items it affects.
+- **Worker:** pause/resume, a quiet-hours window, a thumbnail/preview on/off toggle, geometry support detection on/off, and the job queue with errors and retry.
+- **AI assist** (section 9b).
+- **Config-file only, never editable in the UI**, so a UI mistake can't lock the owner out or grant access: owner emails, Cloudflare Access team domain and audience, the LAN owner port, and the data directory.
+
+## 9b. AI assist (optional)
+
+AI assist is off by default. Haversack is fully usable without it. It uses the Claude API through the official `anthropic` Python SDK.
+
+**What it does** (each one toggled separately):
+1. **Creature mapping:** suggests "works as" links from models to D&D 5e monster names, using the SRD list plus the owner's category tree. "Astralkin Warriors" → githyanki warrior, for example.
+2. **Inbox second opinion:** for low-confidence candidates, it suggests a clean model name, creator, release, category and tags from the folder and file names. This is shown beside the rule-based suggestion.
+3. **Image tagging:** it tags creature, weapon, pose and mounted/on-foot from product images in the release.
+4. **Plain-English search:** it turns "presupported 32mm undead on foot" into structured filters, which are shown as editable filter chips before the search runs.
+
+**Settings → AI assist page:**
+- **Enable toggle and API key field.** The key is write-only in the UI: after saving, only the last 4 characters show, and the API never returns it. It's stored in `/data/secrets/anthropic.key` (file mode 0600). It is never stored in the DB, so DB backups and exports never contain it, and it never appears in logs. The environment variable `ANTHROPIC_API_KEY` overrides the stored key if set.
+- **Test connection** button: a minimal request that reports success or the API error.
+- **Model per feature:** a choice of Claude Opus 5.5 (`claude-opus-5-5`, default), Claude Sonnet 5.5 (`claude-sonnet-5-5`) or Claude Haiku 5.5 (`claude-haiku-5-5`). Model IDs live in one place in code so they're easy to update.
+- **Spending limits:** a per-run cap and a monthly cap in dollars. Runs stop cleanly when a cap is hit.
+- **Usage log:** each run's feature, model, item count, input/output/cached tokens (from `response.usage`), estimated cost, and status.
+- **Bulk run** button per feature. It shows a **cost estimate** (item count × measured average tokens from a sample) and needs confirmation. Bulk runs use the **Message Batches API** (50% cost, asynchronous), and the worker polls for and ingests the results.
+- **Sample compare:** runs a feature on 20–50 items with two chosen models side by side, so the owner can pick a model on real output before a bulk run.
+
+**Rules:**
+- **Suggestions only.** AI output becomes Suggestions with rule id `ai:<feature>:<model>`, a confidence and an explanation, in the same inbox. It is never auto-accepted, and it never touches pinned fields or accepted models (except as an "add/change" suggestion).
+- **What is sent:** folder and file names, the owner's category and alias lists, and product images. Mesh files, owner notes and purchase flags are never sent. Content from excluded paths never enters the index, so it can't be sent either.
+- **Owner only.** Viewers can't trigger AI features. Plain-English search for viewers is off unless the owner enables it, and it counts against the caps.
+- **Builder guidance:**
+  - use structured outputs (`output_config.format`) for machine-readable results;
+  - put the stable category/alias context first and cache it (prompt caching);
+  - use low effort for bulk tagging;
+  - on Opus 5.5 / Sonnet 5.5 requests, enable the server-side refusal fallback the SDK docs recommend;
+  - handle `refusal` and `max_tokens` stop reasons;
+  - treat model output as untrusted data, validated against the schema before it becomes a suggestion.
+- **Rough cost** (an estimate; real numbers come from sample runs): one bulk pass over about 10k candidate models and about 5k images costs roughly $45–50 on Opus 5.5 with batch, or about $2 on Haiku 5.5. Incremental imports cost cents.
 
 ## 10. Print plates and campaigns
 
@@ -290,7 +331,8 @@ Each step records the rule ids that fired, so the UI can show why a file is wher
 3. **Consolidation, then deploy to the NAS, then an import inbox on the Downloads set.** Plan → owner approval → copy → verify report. First NAS deployment via Portainer. Grouping and suggestions on the ~320 Downloads model files. Show example groupings with explanations, and measure accept/fix rates. Also measure the sibling-pairing and geometry support detectors against NAS files with known support state (precision/recall), and decide whether geometry detection ships enabled.
 4. **Curated folder import.** Seed categories, creator aliases and purchased flags from the curated tree. Report the category tree, alias counts, and how many curated files map to NAS copies.
 5. **Full NAS import in batches** through the inbox. Track how many Bestiarum and Loot Studios folders collapse to one creator, and how many candidates were accepted per batch and with what confidence.
-6. **Browse/search UI, thumbnails, viewer, download.** Demonstrate the real questions (hobgoblin, elder brain, Behir; presupported AND 32mm) and the thumbnail throughput on the NAS.
+5b. **(Optional) AI assist** (section 9b), including the Settings → AI assist page. Prompts are tuned on samples with a side-by-side model comparison. Show accept rates on AI vs rule suggestions for the items the rules got wrong in milestones 3–5, and the actual cost per run.
+6. **Browse/search UI, thumbnails, viewer, download.** The Settings area (section 9a) lands incrementally: Sources and Worker with milestone 2–3, Rules with milestone 3. Demonstrate the real questions (hobgoblin, elder brain, Behir; presupported AND 32mm) and the thumbnail throughput on the NAS.
 7. **Print plates and campaign links.** TSO chapters linked to plates and models, plus a manual print log.
 8. **(Optional, separate)** physical dedup tool: dry run first, item-by-item approval, nothing deleted without explicit approval.
 
