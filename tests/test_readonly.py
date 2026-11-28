@@ -37,7 +37,7 @@ def test_is_junk():
 
 
 def test_matches_any():
-    assert matches_any("Telegram Desktop/x/y.zip", ["Telegram Desktop/**"])
+    assert matches_any("Chat Exports/x/y.zip", ["Chat Exports/**"])
     assert matches_any("_cleanup/a/b.stl", ["_cleanup/**"])
     assert not matches_any("Heroes/_cleanup.stl", ["_cleanup/**"])
     assert matches_any("TELEGRAM desktop/X.zip", ["telegram Desktop/**"])
@@ -53,9 +53,9 @@ def test_iter_entries_filters(tmp_path):
         "Heroes/a.stl": 100,
         "Heroes/clip.mp4": 10,
         "Heroes/.DS_Store": 5,
-        "Telegram Desktop/a.zip": 20,
+        "Chat Exports/a.zip": 20,
     })
-    entries, errors = _walk(_root(tmp_path, exclude=["Telegram Desktop/**"]))
+    entries, errors = _walk(_root(tmp_path, exclude=["Chat Exports/**"]))
     assert errors == []
     assert [e.rel_path for e in entries] == ["Heroes/a.stl"]
     e = entries[0]

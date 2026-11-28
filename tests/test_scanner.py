@@ -27,7 +27,7 @@ def _config(tmp_path, src, **root_kw):
 @pytest.fixture
 def env(tmp_path):
     src = make_tree(tmp_path / "src", FILES)
-    cfg = _config(tmp_path, src, priority_overrides=[("D&D", 100)])
+    cfg = _config(tmp_path, src, priority_overrides=[("Favorites", 100)])
     engine = init_db(cfg)
     with session_factory(engine)() as session:
         sync_roots(session, cfg)
@@ -41,29 +41,29 @@ def _locs(session):
 
 def test_first_scan_inserts(env):
     cfg, session, src = env
-    make_tree(src, {"D&D/dragon.stl": 5})
+    make_tree(src, {"Favorites/dragon.stl": 5})
     stats = scan_root(session, cfg, "lib")
     assert (stats.seen, stats.new, stats.changed, stats.unchanged, stats.missing, stats.errors) == (4, 4, 0, 0, 0, 0)
     locs = _locs(session)
-    assert set(locs) == {"Heroes/a.stl", "Heroes/b.obj", "Terrain/c.3mf", "D&D/dragon.stl"}
+    assert set(locs) == {"Heroes/a.stl", "Heroes/b.obj", "Terrain/c.3mf", "Favorites/dragon.stl"}
     assert locs["Heroes/a.stl"].priority == 50
-    assert locs["D&D/dragon.stl"].priority == 100
+    assert locs["Favorites/dragon.stl"].priority == 100
     assert locs["Heroes/a.stl"].kind == "mesh"
     assert locs["Heroes/a.stl"].member_path is None
 
 
 def test_priority_override_matches_whole_segments_longest_wins(tmp_path):
-    src = make_tree(tmp_path / "src", {"D&D/x.stl": 1, "D&Dx/y.stl": 1, "D&D/Deep/z.stl": 1})
-    cfg = _config(tmp_path, src, priority_overrides=[("D&D", 100), ("D&D/Deep", 7)])
+    src = make_tree(tmp_path / "src", {"Favorites/x.stl": 1, "Favoritesx/y.stl": 1, "Favorites/Deep/z.stl": 1})
+    cfg = _config(tmp_path, src, priority_overrides=[("Favorites", 100), ("Favorites/Deep", 7)])
     engine = init_db(cfg)
     with session_factory(engine)() as session:
         sync_roots(session, cfg)
         scan_root(session, cfg, "lib")
         locs = _locs(session)
     engine.dispose()
-    assert locs["D&D/x.stl"].priority == 100
-    assert locs["D&Dx/y.stl"].priority == 50
-    assert locs["D&D/Deep/z.stl"].priority == 7
+    assert locs["Favorites/x.stl"].priority == 100
+    assert locs["Favoritesx/y.stl"].priority == 50
+    assert locs["Favorites/Deep/z.stl"].priority == 7
 
 
 def test_rescan_unchanged(env):

@@ -1,7 +1,12 @@
 # Example Haversack configuration. Copy to haversack.toml (git-ignored) and edit.
 
 # Where Haversack keeps its own database and caches. It only ever writes here.
+# A relative path is relative to this file's folder. It must not lie inside a root,
+# and db_path (default <data_dir>/haversack.db) must lie inside it.
 data_dir = ".haversack-data"
+
+# Files smaller than this many bytes never form duplicate groups (licenses, readmes...).
+min_dup_size = 4096
 
 # Paths matching these globs (relative to a root) are indexed but flagged as
 # leftovers and never chosen as the primary copy of a duplicate group.
@@ -19,18 +24,18 @@ leftover_patterns = ["_cleanup/**", "_review/**", "Uploaded/**"]
 
 [[roots]]
 name = "nas"
-path = "X:/"
+path = "//nas/share/Models"
 kind = "library"
 priority = 50
 
 [[roots]]
 name = "fdm"
-path = "S:/3D Printing"
+path = "D:/Models"
 kind = "library"
 priority = 60
 # Paths under a prefix get their own priority.
 [[roots.priority_overrides]]
-prefix = "D&D"
+prefix = "Favorites"
 priority = 100
 
 [[roots]]
@@ -38,7 +43,7 @@ name = "downloads"
 path = "C:/Users/<you>/Downloads"
 kind = "library"
 priority = 30
-exclude = ["Telegram Desktop/**"]
+exclude = ["Chat Exports/**"]
 extensions = [
     "stl", "obj", "3mf", "ply", "step", "stp", "blend", "ztl", "fbx",
     "lys", "lyt", "chitubox",

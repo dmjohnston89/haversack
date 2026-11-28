@@ -73,7 +73,7 @@ def test_primary_prefers_non_leftover_then_priority(b, session):
     f = b.file()
     b.loc("nas", "_cleanup/a.stl", f, leftover=True)
     b.loc("nas", "Lib/a.stl", f)
-    fdm = b.loc("fdm", "D&D/a.stl", f, priority=100)
+    fdm = b.loc("fdm", "Favorites/a.stl", f, priority=100)
     _, (g,) = duplicate_groups(session)
     assert [lo.location_id for lo in g.locations if lo.is_primary] == [fdm.id]
     fdm.missing = True

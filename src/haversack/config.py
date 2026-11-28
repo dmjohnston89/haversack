@@ -1,4 +1,4 @@
-"""Configuration loading. Paths are never resolved or touched at load time."""
+"""Configuration loading. Data and root paths are combined arithmetically only; nothing under them is touched."""
 
 import os
 import tomllib
@@ -63,8 +63,33 @@ def _parse_root(raw: dict) -> RootConfig:
     )
 
 
+def _norm(path: Path | str, base: str) -> str:
+    """Absolute, case-normalized path by pure path arithmetic (never touches the filesystem)."""
+    return os.path.normcase(os.path.abspath(os.path.join(base, os.fspath(path))))
+
+
+def _inside(path: str, parent: str) -> bool:
+    return path == parent or path.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def _check_paths(config: Config, base: str) -> None:
+    """The app writes only under data_dir, which must stay clear of every source root."""
+    data_dir = _norm(config.data_dir, base)
+    db_path = _norm(config.db_path, base)
+    if not _inside(db_path, data_dir):
+        raise ValueError(f"db_path {config.db_path} must be inside data_dir {config.data_dir}")
+    for root in config.roots:
+        root_path = _norm(root.path, base)
+        for label, value, norm in (("data_dir", config.data_dir, data_dir), ("db_path", config.db_path, db_path)):
+            if _inside(norm, root_path):
+                raise ValueError(f"{label} {value} is inside root {root.name!r} ({root.path}); roots are read-only")
+
+
 def load_config(path: Path | None = None) -> Config:
-    """Load config from `path`, else $HAVERSACK_CONFIG, else ./haversack.toml, else defaults."""
+    """Load config from `path`, else $HAVERSACK_CONFIG, else ./haversack.toml, else defaults.
+
+    Relative data_dir/db_path resolve against the config file's folder (the cwd without a file).
+    """
     if path is None:
         env = os.environ.get("HAVERSACK_CONFIG")
         if env:
@@ -75,11 +100,15 @@ def load_config(path: Path | None = None) -> Config:
     if path is not None:
         with open(path, "rb") as f:
             raw = tomllib.load(f)
-    data_dir = Path(raw.get("data_dir", DEFAULT_DATA_DIR))
-    db_path = Path(raw["db_path"]) if "db_path" in raw else None
-    return Config(
+    base = os.path.dirname(os.path.abspath(path)) if path is not None else os.getcwd()
+    data_dir = Path(os.path.abspath(os.path.join(base, raw.get("data_dir", DEFAULT_DATA_DIR))))
+    db_path = Path(os.path.abspath(os.path.join(base, raw["db_path"]))) if "db_path" in raw else None
+    config = Config(
         data_dir=data_dir,
         roots=[_parse_root(r) for r in raw.get("roots", [])],
         leftover_patterns=list(raw.get("leftover_patterns", DEFAULT_LEFTOVER_PATTERNS)),
         db_path=db_path,
+        min_dup_size=int(raw.get("min_dup_size", DEFAULT_MIN_DUP_SIZE)),
     )
+    _check_paths(config, base)
+    return config
