@@ -4,7 +4,7 @@ from sqlalchemy.exc import IntegrityError
 
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
-from haversack.db.models import Location, SourceRoot
+from haversack.db.models import ConsolidationItem, ConsolidationPlan, Location, SourceRoot
 
 
 @pytest.fixture
@@ -81,3 +81,47 @@ def test_timestamps_roundtrip_aware_utc(config):
         read = session.get(SourceRoot, root_id).last_scan_at
     assert read.tzinfo is timezone.utc
     assert read == written
+
+
+def test_migration_0003_creates_consolidation_tables(config):
+    insp = inspect(init_db(config))
+    plan_cols = {c["name"] for c in insp.get_columns("consolidation_plan")}
+    assert plan_cols == {"id", "created_at", "status", "approved_at", "target", "summary"}
+    item_cols = {c["name"] for c in insp.get_columns("consolidation_item")}
+    assert item_cols == {
+        "id", "plan_id", "root", "rel_path", "size", "mtime_ns", "kind", "dest_rel", "status",
+        "src_hash", "dst_hash", "error", "copied_at", "verified_at",
+    }
+
+
+def _plan(session):
+    plan = ConsolidationPlan(status="draft", target="T")
+    session.add(plan)
+    session.flush()
+    return plan
+
+
+def test_consolidation_item_unique(config):
+    engine = init_db(config)
+    with session_factory(engine)() as session:
+        plan = _plan(session)
+        for _ in range(2):
+            session.add(ConsolidationItem(
+                plan_id=plan.id, root="r", rel_path="a/b.stl", size=1, mtime_ns=1,
+                kind="mesh", dest_rel="d/a/b.stl", status="planned",
+            ))
+        with pytest.raises(IntegrityError):
+            session.flush()
+
+
+def test_plan_timestamps_round_trip_utc(config):
+    engine = init_db(config)
+    with session_factory(engine)() as session:
+        plan = _plan(session)
+        session.commit()
+        plan_id = plan.id
+    with session_factory(engine)() as session:
+        got = session.get(ConsolidationPlan, plan_id)
+        assert got.created_at.tzinfo is not None
+        assert got.created_at.utcoffset().total_seconds() == 0
+        assert got.summary == "{}"

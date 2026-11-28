@@ -101,3 +101,53 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+PLAN_STATUSES = ("draft", "approved", "superseded")
+ITEM_STATUSES = (
+    "planned",
+    "excluded",  # archive check said no models
+    "review",  # 7z/rar in a check_archives source
+    "copied",
+    "verified",
+    "source_changed",
+    "source_missing",
+    "conflict",
+    "failed",
+    "verify_failed",
+)
+
+
+class ConsolidationPlan(Base):
+    __tablename__ = "consolidation_plan"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    status: Mapped[str] = mapped_column(String, default="draft")  # see PLAN_STATUSES
+    approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    target: Mapped[str] = mapped_column(String)
+    summary: Mapped[str] = mapped_column(Text, default="{}")  # JSON text
+
+
+class ConsolidationItem(Base):
+    __tablename__ = "consolidation_item"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("consolidation_plan.id", ondelete="CASCADE"))
+    root: Mapped[str] = mapped_column(String)
+    rel_path: Mapped[str] = mapped_column(String)
+    size: Mapped[int] = mapped_column(BigInteger)
+    mtime_ns: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String)
+    dest_rel: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)  # see ITEM_STATUSES
+    src_hash: Mapped[str | None] = mapped_column(String)
+    dst_hash: Mapped[str | None] = mapped_column(String)
+    error: Mapped[str | None] = mapped_column(Text)
+    copied_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+    __table_args__ = (
+        Index("uq_consolidation_item_plan_root_path", plan_id, root, rel_path, unique=True),
+        Index("ix_consolidation_item_plan_status", plan_id, status),
+    )
