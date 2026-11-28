@@ -6,14 +6,20 @@ This module only reads sources and records results; every write to the target go
 import errno
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from haversack.config import Config
-from haversack.consolidate.writer import ConflictError, check_target, copy_file, remove_stale_partial
+from haversack.consolidate.writer import (
+    ConflictError,
+    SourceChangedError,
+    check_target,
+    copy_file,
+    remove_stale_partial,
+)
 from haversack.db.models import ConsolidationItem, ConsolidationPlan
 from haversack.sources.readonly import fs_path
 
@@ -30,6 +36,7 @@ class CopyStats:
     conflict: int = 0
     failed: int = 0
     bytes: int = 0
+    roots_unavailable: list[str] = field(default_factory=list)  # items of these stay retryable (failed)
 
 
 def copy_plan(
@@ -89,8 +96,14 @@ def copy_plan(
                 try:
                     st = os.stat(fs_path(src))
                 except FileNotFoundError:
-                    values["status"] = "source_missing"
-                    stats.source_missing += 1
+                    if os.path.isdir(fs_path(root_path)):
+                        values["status"] = "source_missing"
+                        stats.source_missing += 1
+                    else:  # the whole root is gone (unmounted?): not the file's fault, retry later
+                        values.update(status="failed", error=f"root {root!r} is unavailable")
+                        stats.failed += 1
+                        if root not in stats.roots_unavailable:
+                            stats.roots_unavailable.append(root)
                 except OSError as exc:
                     values.update(status="failed", error=str(exc))
                     stats.failed += 1
@@ -101,14 +114,19 @@ def copy_plan(
                     else:
                         try:
                             remove_stale_partial(target, dest_rel)
-                            digest, created = copy_file(src, target, dest_rel)
+                            digest, created = copy_file(src, target, dest_rel, expect=(size, mtime_ns))
+                        except SourceChangedError as exc:
+                            values.update(status="source_changed", error=str(exc))
+                            stats.source_changed += 1
                         except ConflictError as exc:
                             values.update(status="conflict", error=str(exc))
                             stats.conflict += 1
                         except (OSError, ValueError) as exc:
                             values.update(status="failed", error=str(exc))
                             stats.failed += 1
-                            stop = isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+                            stop = isinstance(exc, OSError) and (
+                                exc.errno == errno.ENOSPC or not os.path.isdir(fs_path(target))
+                            )
                         else:
                             values.update(status="copied", src_hash=digest, copied_at=datetime.now(timezone.utc))
                             if created:

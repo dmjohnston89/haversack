@@ -17,6 +17,7 @@ from haversack.scan.hashing import CHUNK, full_hash
 from haversack.sources.readonly import fs_path, open_ro
 
 PARTIAL_SUFFIX = ".haversack-partial"
+_ERROR_CONNECTION_UNAVAIL = 1201
 
 
 class TargetError(Exception):
@@ -25,6 +26,10 @@ class TargetError(Exception):
 
 class ConflictError(Exception):
     """A different file already exists at the destination."""
+
+
+class SourceChangedError(Exception):
+    """The source file differs from the plan, or changed while it was being copied."""
 
 
 def resolve_unc(path: str) -> str:
@@ -41,7 +46,7 @@ def resolve_unc(path: str) -> str:
         rc = ctypes.windll.mpr.WNetGetConnectionW(path[:2], buf, ctypes.byref(size))
     except Exception:
         return path
-    if rc != 0 or not buf.value:
+    if rc not in (0, _ERROR_CONNECTION_UNAVAIL) or not buf.value:  # 1201: remembered but disconnected
         return path
     return buf.value.rstrip("\\") + path[2:]
 
@@ -68,7 +73,13 @@ def check_target(config: Config) -> Path:
         root_resolved = os.path.realpath(root.path)
         if _within(resolved, root_resolved):
             raise TargetError(f"target {str(target)!r} is inside root {root.name!r} ({str(root.path)!r})")
+        if _within(root_resolved, resolved):
+            raise TargetError(f"root {root.name!r} ({str(root.path)!r}) is inside the target {str(target)!r}")
         root_unc = resolve_unc(root_resolved)
+        if _within(root_unc, resolved_unc):
+            raise TargetError(
+                f"root {root.name!r} ({root_unc!r}) is inside the target ({resolved_unc!r}, same share)"
+            )
         if _within(resolved_unc, root_unc):
             raise TargetError(
                 f"target {str(target)!r} is on the same share as root {root.name!r} "
@@ -103,11 +114,12 @@ def _write_chunk(fout, data: bytes) -> None:
     fout.write(data)
 
 
-def copy_file(src: Path, target: Path, dest_rel: str) -> tuple[str, bool]:
+def copy_file(src: Path, target: Path, dest_rel: str, expect: tuple[int, int] | None = None) -> tuple[str, bool]:
     """Copy `src` to `<target>/<dest_rel>`. Returns (blake2b-256 hex of the source bytes, created).
 
     `created` is False when an identical file was already there. Raises ConflictError when a
-    different file is, and ValueError when `dest_rel` would leave `target`.
+    different file is, ValueError when `dest_rel` would leave `target`, and SourceChangedError when
+    `expect` (size, mtime_ns) does not match the source before, or after, streaming it.
     """
     dest = _dest_path(target, dest_rel)
     fs_dest = fs_path(dest)
@@ -120,19 +132,37 @@ def copy_file(src: Path, target: Path, dest_rel: str) -> tuple[str, bool]:
         raise ConflictError(f"{dest_rel}: a different file already exists")
     os.makedirs(fs_path(dest.parent), exist_ok=True)
     partial = _partial(dest)
+    if os.path.isfile(partial):  # our own leftover from an interrupted run
+        os.remove(partial)
     h = hashlib.blake2b(digest_size=32)
     try:
-        with open_ro(src) as fin, open(partial, "wb") as fout:
+        with open_ro(src) as fin, open(partial, "xb") as fout:
             st = os.fstat(fin.fileno())
+            if expect is not None and (st.st_size, st.st_mtime_ns) != expect:
+                raise SourceChangedError(f"{dest_rel}: source differs from the plan")
+            n = 0
             while data := fin.read(CHUNK):
+                n += len(data)
                 h.update(data)
                 _write_chunk(fout, data)
+            if expect is not None:
+                st2 = os.fstat(fin.fileno())
+                if n != expect[0] or (st2.st_size, st2.st_mtime_ns) != expect:
+                    raise SourceChangedError(f"{dest_rel}: source changed while copying")
             fout.flush()
             os.fsync(fout.fileno())
         os.utime(partial, ns=(st.st_atime_ns, st.st_mtime_ns))
-        if os.path.lexists(fs_dest):  # appeared while copying: never overwrite
+        if os.path.lexists(fs_dest):  # appeared while copying
             raise ConflictError(f"{dest_rel}: destination appeared during the copy")
-        os.replace(partial, fs_dest)
+        try:
+            if sys.platform == "win32":
+                os.rename(partial, fs_dest)  # fails if the destination exists: never overwrites
+            else:
+                os.link(partial, fs_dest)  # fails if the destination exists: never overwrites
+                with contextlib.suppress(OSError):
+                    os.remove(partial)
+        except FileExistsError as exc:
+            raise ConflictError(f"{dest_rel}: destination appeared during the copy") from exc
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(partial)

@@ -141,7 +141,7 @@ def test_long_path_open_ro(tmp_path):
 FORBIDDEN_CALLS = frozenset(
     "open read_bytes read_text write write_bytes write_text unlink rename replace rmdir remove "
     "removedirs mkdir makedirs touch chmod copy copyfile copytree move rmtree truncate "
-    "symlink_to hardlink_to copy2 copymode copystat utime".split()
+    "symlink_to hardlink_to copy2 copymode copystat utime link symlink".split()
 )
 READ_ONLY_CALLS = frozenset({"read_bytes", "read_text"})
 

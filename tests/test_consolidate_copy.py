@@ -335,3 +335,133 @@ def test_progress_callback(env):
     seen = []
     copy_plan(session, cfg, pid, on_progress=lambda stats, n, total: seen.append((n, total)))
     assert seen == [(1, 2), (2, 2)]
+
+
+def test_dest_appearing_mid_copy_is_never_overwritten(env, monkeypatch):
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 100})
+    dst = _dest(tmp, "a.stl")
+    real = writer._write_chunk
+
+    def racing(fout, data):
+        dst.write_bytes(b"created by someone else")
+        real(fout, data)
+
+    monkeypatch.setattr(writer, "_write_chunk", racing)
+    stats = copy_plan(session, cfg, pid)
+    assert stats.conflict == 1 and stats.copied == 0
+    assert dst.read_bytes() == b"created by someone else"
+    assert not list((tmp / "target").rglob("*.haversack-partial"))
+    assert _items(session, pid)["a.stl"].status == "conflict"
+
+
+def test_source_modified_while_streaming_is_source_changed(env, monkeypatch):
+    cfg, session, tmp = env
+    pid = _plan(env, {"big.stl": 3 * 1024 * 1024})
+    real = writer._write_chunk
+    calls = {"n": 0}
+
+    def tamper(fout, data):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (tmp / "fdm" / "big.stl").write_bytes(b"z" * 3 * 1024 * 1024)
+        real(fout, data)
+
+    monkeypatch.setattr(writer, "_write_chunk", tamper)
+    stats = copy_plan(session, cfg, pid)
+    assert stats.source_changed == 1 and stats.copied == 0
+    assert _items(session, pid)["big.stl"].status == "source_changed"
+    assert not _dest(tmp, "big.stl").exists()
+    assert not list((tmp / "target").rglob("*.haversack-partial"))
+
+
+def test_copy_file_expect_mismatch_before_streaming(tmp_path):
+    src = tmp_path / "a.stl"
+    src.write_bytes(b"abc")
+    target = tmp_path / "target"
+    target.mkdir()
+    with pytest.raises(writer.SourceChangedError):
+        copy_file(src, target, "a.stl", expect=(4, src.stat().st_mtime_ns))
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows API")
+def test_resolve_unc_accepts_disconnected_mapping(monkeypatch):
+    import ctypes
+
+    class Mpr:
+        @staticmethod
+        def WNetGetConnectionW(drive, buf, size):
+            buf.value = "\\\\nas\\lib"
+            return 1201
+
+    class Fake:
+        mpr = Mpr()
+
+    monkeypatch.setattr(ctypes, "windll", Fake(), raising=False)
+    assert writer.resolve_unc("H:\\Consolidated") == "\\\\nas\\lib\\Consolidated"
+
+
+def test_check_target_parent_of_root(tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    cfg.consolidate.target = tmp_path  # contains the root folder fdm
+    with pytest.raises(TargetError, match="inside the target"):
+        check_target(cfg)
+
+
+def test_check_target_parent_of_root_on_same_share(tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    target = os.path.realpath(cfg.consolidate.target)
+    root = os.path.realpath(cfg.roots[0].path)
+    mapping = {target: "\\\\nas\\lib", root: "\\\\nas\\lib\\3D Printing"}
+    monkeypatch.setattr(writer, "resolve_unc", lambda p: mapping.get(str(p), str(p)))
+    with pytest.raises(TargetError, match="inside the target"):
+        check_target(cfg)
+
+
+def test_unavailable_root_is_retryable_not_source_missing(env):
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 10, "b.stl": 10})
+    (tmp / "fdm").rename(tmp / "fdm_away")
+    stats = copy_plan(session, cfg, pid)
+    assert stats.source_missing == 0 and stats.failed == 2 and stats.roots_unavailable == ["fdm"]
+    assert {i.status for i in _items(session, pid).values()} == {"failed"}
+    (tmp / "fdm_away").rename(tmp / "fdm")
+    assert copy_plan(session, cfg, pid).copied == 2
+
+
+def test_run_stops_when_target_disappears(env, monkeypatch):
+    from haversack.consolidate import copier
+
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 10, "b.stl": 10, "c.stl": 10})
+
+    def vanish(src, target, dest_rel, expect=None):
+        os.rename(target, tmp / "target_gone")
+        raise OSError("network name no longer available")
+
+    monkeypatch.setattr(copier, "copy_file", vanish)
+    stats = copy_plan(session, cfg, pid)
+    assert stats.failed == 1
+    assert sorted(i.status for i in _items(session, pid).values()) == ["failed", "planned", "planned"]
+
+
+def test_keyboard_interrupt_propagates_and_keeps_earlier_results(env, monkeypatch):
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 10, "b.stl": 10})
+    real = writer._write_chunk
+    calls = {"n": 0}
+
+    def interrupt(fout, data):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise KeyboardInterrupt
+        real(fout, data)
+
+    monkeypatch.setattr(writer, "_write_chunk", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        copy_plan(session, cfg, pid)
+    session.expire_all()
+    assert {r: i.status for r, i in _items(session, pid).items()} == {"a.stl": "copied", "b.stl": "planned"}
+    assert not _dest(tmp, "b.stl").exists()
+    assert not list((tmp / "target").rglob("*.haversack-partial"))
