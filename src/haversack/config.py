@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
 
+from haversack.kinds import KIND_EXTENSIONS
+
 RootKind = Literal["library", "consolidated", "import", "plates", "uploads"]
 ROOT_KINDS: tuple[str, ...] = get_args(RootKind)
 
@@ -27,6 +29,20 @@ class RootConfig:
     enabled: bool = True
 
 
+@dataclass(frozen=True)
+class ConsolidateSource:
+    root: str  # name of a [[roots]] entry
+    dest: str  # single folder name under the consolidation target
+    kinds: frozenset[str]
+    check_archives: bool = False
+
+
+@dataclass
+class ConsolidateConfig:
+    target: Path
+    sources: list[ConsolidateSource]
+
+
 @dataclass
 class Config:
     data_dir: Path
@@ -34,6 +50,7 @@ class Config:
     leftover_patterns: list[str]
     db_path: Path | None = None
     min_dup_size: int = DEFAULT_MIN_DUP_SIZE  # smaller files never form duplicate groups
+    consolidate: ConsolidateConfig | None = None
 
     def __post_init__(self) -> None:
         if self.db_path is None:
@@ -85,6 +102,40 @@ def _check_paths(config: Config, base: str) -> None:
                 raise ValueError(f"{label} {value} is inside root {root.name!r} ({root.path}); roots are read-only")
 
 
+def _parse_consolidate(raw: dict, base: str, roots: list[RootConfig]) -> ConsolidateConfig:
+    if "target" not in raw:
+        raise ValueError("consolidate: missing 'target'")
+    target = Path(os.path.abspath(os.path.join(base, raw["target"])))
+    root_names = {r.name for r in roots}
+    sources: list[ConsolidateSource] = []
+    seen_dests: set[str] = set()
+    for item in raw.get("sources", []):
+        root = item.get("root")
+        if root not in root_names:
+            raise ValueError(f"consolidate source: unknown root {root!r} (not in [[roots]])")
+        dest = item.get("dest")
+        if not isinstance(dest, str) or not dest or dest in (".", "..") or "/" in dest or "\\" in dest:
+            raise ValueError(f"consolidate source {root!r}: dest {dest!r} must be a single folder name")
+        if dest.casefold() in seen_dests:
+            raise ValueError(f"consolidate source {root!r}: duplicate dest {dest!r}")
+        seen_dests.add(dest.casefold())
+        if "kinds" not in item:
+            raise ValueError(f"consolidate source {root!r}: missing 'kinds'")
+        kinds = frozenset(item["kinds"])
+        unknown = sorted(kinds - KIND_EXTENSIONS.keys())
+        if unknown:
+            raise ValueError(
+                f"consolidate source {root!r}: unknown kind(s) {', '.join(unknown)} "
+                f"(expected from {', '.join(KIND_EXTENSIONS)})"
+            )
+        sources.append(ConsolidateSource(root, dest, kinds, bool(item.get("check_archives", False))))
+    target_norm = _norm(target, base)
+    for r in roots:
+        if _inside(target_norm, _norm(r.path, base)):
+            raise ValueError(f"consolidate target {target} is inside root {r.name!r} ({r.path}); roots are read-only")
+    return ConsolidateConfig(target=target, sources=sources)
+
+
 def load_config(path: Path | None = None) -> Config:
     """Load config from `path`, else $HAVERSACK_CONFIG, else ./haversack.toml, else defaults.
 
@@ -103,12 +154,15 @@ def load_config(path: Path | None = None) -> Config:
     base = os.path.dirname(os.path.abspath(path)) if path is not None else os.getcwd()
     data_dir = Path(os.path.abspath(os.path.join(base, raw.get("data_dir", DEFAULT_DATA_DIR))))
     db_path = Path(os.path.abspath(os.path.join(base, raw["db_path"]))) if "db_path" in raw else None
+    roots = [_parse_root(r) for r in raw.get("roots", [])]
+    consolidate = _parse_consolidate(raw["consolidate"], base, roots) if "consolidate" in raw else None
     config = Config(
         data_dir=data_dir,
-        roots=[_parse_root(r) for r in raw.get("roots", [])],
+        roots=roots,
         leftover_patterns=list(raw.get("leftover_patterns", DEFAULT_LEFTOVER_PATTERNS)),
         db_path=db_path,
         min_dup_size=int(raw.get("min_dup_size", DEFAULT_MIN_DUP_SIZE)),
+        consolidate=consolidate,
     )
     _check_paths(config, base)
     return config
