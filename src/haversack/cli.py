@@ -1,4 +1,7 @@
 import logging
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 import typer
@@ -19,6 +22,11 @@ app.add_typer(db_app, name="db")
 
 reference_app = typer.Typer(help="Compare the index against the November reference scan.", no_args_is_help=True)
 app.add_typer(reference_app, name="reference")
+
+consolidate_app = typer.Typer(
+    help="Copy model files from PC roots to a new share (plan, approve, copy, verify).", no_args_is_help=True
+)
+app.add_typer(consolidate_app, name="consolidate")
 
 
 @app.callback()
@@ -197,3 +205,204 @@ def reference_compare(
                 typer.echo(f"\n{title}:")
                 for item in items[:samples]:
                     typer.echo(f"  {item}")
+
+
+PROGRESS_SECONDS = 5.0
+GB = 1024**3
+
+
+def _gb(n: int) -> str:
+    return f"{n / GB:,.2f}"
+
+
+@contextmanager
+def _consolidate_session(config: Path | None, *, need_section: bool = True):
+    cfg = load_config(config)
+    if need_section and cfg.consolidate is None:
+        typer.echo("No [consolidate] section in the config; see haversack.example.toml for an example.", err=True)
+        raise typer.Exit(1)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            yield cfg, session
+    finally:
+        engine.dispose()
+
+
+def _plan_or_exit(session, plan_id: int):
+    from haversack.db.models import ConsolidationPlan
+
+    plan = session.get(ConsolidationPlan, plan_id)
+    if plan is None:
+        typer.echo(f"No plan {plan_id}.", err=True)
+        raise typer.Exit(1)
+    return plan
+
+
+def _print_summary(session, plan_id: int) -> None:
+    from haversack.consolidate.planner import summarize
+
+    s = summarize(session, plan_id)
+    typer.echo(_table(
+        ["source", "dest", "files", "GB", "by kind", "excluded", "review", "dest_exists"],
+        [[x.root, x.dest, x.files, _gb(x.bytes),
+          ", ".join(f"{k}={v['files']:,}" for k, v in sorted(x.by_kind.items())) or "-",
+          x.excluded, x.review, x.dest_exists] for x in s.sources],
+    ))
+    free = "unknown" if s.target_free_bytes is None else f"{_gb(s.target_free_bytes)} GB"
+    typer.echo(f"Total: {s.total_files:,} files, {_gb(s.total_bytes)} GB; target free: {free}")
+    if s.target_free_bytes is not None and s.total_bytes > s.target_free_bytes:
+        typer.echo("WARNING: the plan is larger than the free space on the target.")
+    errors = sum(x.walk_errors for x in s.sources)
+    if errors:
+        typer.echo(f"WARNING: {errors} folder(s) could not be read while planning.")
+
+
+def _progress(unit: str):
+    """An on_progress callback printing at most every PROGRESS_SECONDS."""
+    start = last = time.monotonic()
+
+    def cb(stats, done: int, total: int) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if now - last < PROGRESS_SECONDS:
+            return
+        last = now
+        elapsed = max(now - start, 1e-9)
+        extra = f", {_gb(stats.bytes)} GB" if hasattr(stats, "bytes") else ""
+        typer.echo(f"{done:,}/{total:,} {unit}{extra}, {done / elapsed:.1f} items/s")
+
+    return cb
+
+
+@consolidate_app.command("plan")
+def consolidate_plan(config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml.")) -> None:
+    """Walk the configured sources read-only and write a draft plan."""
+    from haversack.consolidate.planner import build_plan, write_plan_files
+
+    with _consolidate_session(config) as (cfg, session):
+        try:
+            plan_id = build_plan(session, cfg)
+        except RootUnavailable as exc:
+            typer.echo(f"ERROR root unavailable: {exc}", err=True)
+            raise typer.Exit(1)
+        typer.echo(f"Plan {plan_id} (draft)")
+        _print_summary(session, plan_id)
+        for p in write_plan_files(session, cfg, plan_id):
+            typer.echo(str(p))
+
+
+@consolidate_app.command("approve")
+def consolidate_approve(
+    plan_id: int = typer.Argument(..., help="Plan id."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Approve a draft plan so that it can be copied."""
+    with _consolidate_session(config, need_section=False) as (_cfg, session):
+        plan = _plan_or_exit(session, plan_id)
+        if plan.status == "approved":
+            typer.echo(f"Plan {plan_id} is already approved.")
+            return
+        if plan.status != "draft":
+            typer.echo(f"Plan {plan_id} is {plan.status}; only a draft plan can be approved.", err=True)
+            raise typer.Exit(1)
+        _print_summary(session, plan_id)
+        if not yes and not typer.confirm(f"Approve plan {plan_id} for copying?", default=False):
+            typer.echo("Not approved.")
+            return
+        plan.status = "approved"
+        plan.approved_at = datetime.now(timezone.utc)
+        session.commit()
+        typer.echo(f"Plan {plan_id} approved.")
+
+
+@consolidate_app.command("copy")
+def consolidate_copy(
+    plan_id: int = typer.Argument(..., help="Plan id."),
+    limit: int | None = typer.Option(None, "--limit", min=1, help="Attempt at most this many items."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Copy the items of an approved plan to the target (never overwrites)."""
+    from haversack.consolidate.copier import copy_plan
+    from haversack.consolidate.writer import TargetError
+
+    with _consolidate_session(config) as (cfg, session):
+        _plan_or_exit(session, plan_id)
+        try:
+            s = copy_plan(session, cfg, plan_id, limit=limit, on_progress=_progress("items"))
+        except PermissionError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(2)
+        except TargetError as exc:
+            typer.echo(f"Target problem: {exc}", err=True)
+            raise typer.Exit(3)
+        except KeyboardInterrupt:
+            session.commit()
+            typer.echo("Interrupted: run `haversack consolidate copy` again to continue.", err=True)
+            raise typer.Exit(130)
+        typer.echo(
+            f"copied={s.copied} already_present={s.already_present} source_changed={s.source_changed} "
+            f"source_missing={s.source_missing} conflict={s.conflict} failed={s.failed} bytes={s.bytes} "
+            f"({_gb(s.bytes)} GB)"
+        )
+        if s.roots_unavailable:
+            typer.echo(f"roots unavailable: {', '.join(s.roots_unavailable)}")
+
+
+@consolidate_app.command("verify")
+def consolidate_verify(
+    plan_id: int = typer.Argument(..., help="Plan id."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Hash every copied file at the target and write the report."""
+    from haversack.consolidate.verifier import verify_plan, write_report
+    from haversack.consolidate.writer import TargetError
+
+    with _consolidate_session(config) as (cfg, session):
+        _plan_or_exit(session, plan_id)
+        try:
+            s = verify_plan(session, cfg, plan_id, on_progress=_progress("items"))
+        except TargetError as exc:
+            typer.echo(f"Target problem: {exc}", err=True)
+            raise typer.Exit(3)
+        except KeyboardInterrupt:
+            session.commit()
+            typer.echo("Interrupted: run `haversack consolidate verify` again to continue.", err=True)
+            raise typer.Exit(130)
+        typer.echo(
+            f"verified={s.verified} verify_failed={s.verify_failed} "
+            f"source_changed_after_copy={s.source_changed_after_copy}"
+        )
+        for p in write_report(session, cfg, plan_id):
+            typer.echo(str(p))
+
+
+@consolidate_app.command("status")
+def consolidate_status(
+    plan_id: int | None = typer.Argument(None, help="Plan id (default: the latest)."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Show a plan's status and item counts."""
+    from sqlalchemy import func, select
+
+    from haversack.db.models import ConsolidationItem, ConsolidationPlan
+
+    with _consolidate_session(config, need_section=False) as (_cfg, session):
+        if plan_id is None:
+            plan_id = session.scalar(select(func.max(ConsolidationPlan.id)))
+            if plan_id is None:
+                typer.echo("No consolidation plans yet.")
+                return
+        plan = _plan_or_exit(session, plan_id)
+        when = f"created {plan.created_at:%Y-%m-%d %H:%M}"
+        if plan.approved_at:
+            when += f", approved {plan.approved_at:%Y-%m-%d %H:%M}"
+        typer.echo(f"Plan {plan.id}: {plan.status} ({when})")
+        rows = session.execute(
+            select(ConsolidationItem.status, func.count(), func.coalesce(func.sum(ConsolidationItem.size), 0))
+            .where(ConsolidationItem.plan_id == plan_id)
+            .group_by(ConsolidationItem.status)
+            .order_by(ConsolidationItem.status)
+        ).all()
+        typer.echo(_table(["status", "items", "GB"], [[st, n, _gb(sz)] for st, n, sz in rows]))
