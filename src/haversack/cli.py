@@ -5,6 +5,7 @@ import typer
 from haversack import __version__
 from haversack.config import load_config
 from haversack.db.engine import init_db, session_factory
+from haversack.scan.hasher import hash_pending
 from haversack.scan.scanner import scan_root, sync_roots
 from haversack.sources.readonly import RootUnavailable
 
@@ -66,3 +67,27 @@ def scan(
         engine.dispose()
     if unavailable:
         raise typer.Exit(1)
+
+
+@app.command("hash")
+def hash_cmd(
+    all_: bool = typer.Option(False, "--all", help="Full-hash every file, not just duplicate candidates."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Fingerprint and hash indexed files (resumable)."""
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            try:
+                s = hash_pending(session, cfg, mode="all" if all_ else "candidates")
+            except KeyboardInterrupt:
+                session.commit()
+                typer.echo("Interrupted: progress saved; run `haversack hash` again to resume.", err=True)
+                raise typer.Exit(130)
+            typer.echo(
+                f"fingerprinted={s.fingerprinted} full_hashed={s.full_hashed} "
+                f"files_created={s.files_created} bytes_read={s.bytes_read} errors={s.errors}"
+            )
+    finally:
+        engine.dispose()

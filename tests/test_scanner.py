@@ -264,9 +264,8 @@ def test_cli_scan(tmp_path):
     assert "gone" in result.output
 
 
-@pytest.mark.xfail(reason="needs hash_pending from Task 6", strict=False)
 def test_scan_leaves_sources_untouched(env):
-    from haversack.scan.hashing import hash_pending  # Task 6
+    from haversack.scan.hasher import hash_pending
 
     cfg, session, src = env
 
