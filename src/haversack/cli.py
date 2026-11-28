@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import typer
@@ -5,6 +6,7 @@ import typer
 from haversack import __version__
 from haversack.config import load_config
 from haversack.db.engine import init_db, session_factory
+from haversack.jobs.worker import run_worker
 from haversack.scan.hasher import hash_pending
 from haversack.scan.scanner import scan_root, sync_roots
 from haversack.sources.readonly import RootUnavailable
@@ -91,3 +93,13 @@ def hash_cmd(
             )
     finally:
         engine.dispose()
+
+
+@app.command()
+def worker(
+    once: bool = typer.Option(False, "--once", help="Process queued jobs until none remain, then exit."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Run the background job worker (low priority)."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    run_worker(load_config(config), once=once)

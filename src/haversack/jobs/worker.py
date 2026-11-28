@@ -1,0 +1,114 @@
+"""Low-priority background worker that runs queued jobs."""
+
+import dataclasses
+import logging
+import os
+import sys
+import time
+from collections.abc import Callable
+from time import monotonic
+
+from sqlalchemy.orm import Session
+
+from haversack.config import Config
+from haversack.db.engine import init_db, session_factory
+from haversack.db.models import Job
+from haversack.jobs.queue import claim_next, complete, enqueue, fail, reset_stale
+from haversack.scan.hasher import hash_pending
+from haversack.scan.scanner import scan_root, sync_roots
+from haversack.sources.readonly import RootUnavailable
+
+logger = logging.getLogger("haversack.worker")
+
+Handler = Callable[[Session, Config, dict, Callable[[dict], None]], dict]
+
+
+def _scan(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
+    sync_roots(session, config)
+    stats = scan_root(session, config, payload["root"], progress=lambda s: progress(dataclasses.asdict(s)))
+    enqueue(session, "hash", {"mode": "candidates"})
+    return dataclasses.asdict(stats)
+
+
+def _hash(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
+    stats = hash_pending(
+        session, config, mode=payload.get("mode", "candidates"), progress=lambda s: progress(dataclasses.asdict(s))
+    )
+    return dataclasses.asdict(stats)
+
+
+JOB_HANDLERS: dict[str, Handler] = {"scan": _scan, "hash": _hash}
+
+
+def _lower_priority() -> None:
+    try:
+        if sys.platform == "win32":
+            import psutil
+
+            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        else:
+            os.nice(10)
+    except Exception:
+        logger.warning("could not lower worker priority", exc_info=True)
+
+
+def _throttled_progress(session: Session, job: Job) -> Callable[[dict], None]:
+    """Progress callback writing Job.progress at most once per second."""
+    last = float("-inf")
+
+    def report(data: dict) -> None:
+        nonlocal last
+        now = monotonic()
+        if now - last < 1.0:
+            return
+        last = now
+        job.progress = data
+        session.commit()
+
+    return report
+
+
+def _run_job(session: Session, config: Config, job: Job) -> None:
+    job_id, kind = job.id, job.kind
+    logger.info("job %s (%s) started", job_id, kind)
+    try:
+        handler = JOB_HANDLERS.get(kind)
+        if handler is None:
+            raise ValueError(f"unknown job kind {kind!r}")
+        result = handler(session, config, dict(job.payload or {}), _throttled_progress(session, job))
+    except Exception as exc:
+        session.rollback()
+        if isinstance(exc, RootUnavailable):
+            message = f"RootUnavailable: {exc.name}"
+        else:
+            message = f"{type(exc).__name__}: {exc}"
+        logger.error("job %s (%s) failed: %s", job_id, kind, message)
+        fail(session, session.get(Job, job_id), message)
+        return
+    complete(session, session.get(Job, job_id), result)
+    logger.info("job %s (%s) done", job_id, kind)
+
+
+def run_worker(config: Config, once: bool = False, poll_seconds: float = 2.0) -> None:
+    """Run queued jobs. once=True drains the queue (including chained jobs) and returns."""
+    _lower_priority()
+    engine = init_db(config)
+    try:
+        with session_factory(engine)() as session:
+            stale = reset_stale(session)
+            if stale:
+                logger.info("re-queued %d stale running job(s)", stale)
+            try:
+                while True:
+                    job = claim_next(session)
+                    if job is not None:
+                        _run_job(session, config, job)
+                    elif once:
+                        return
+                    else:
+                        time.sleep(poll_seconds)
+            except KeyboardInterrupt:
+                session.rollback()
+                logger.info("worker interrupted; exiting")
+    finally:
+        engine.dispose()
