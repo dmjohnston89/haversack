@@ -1,0 +1,53 @@
+# Example Haversack configuration. Copy to haversack.toml (git-ignored) and edit.
+
+# Where Haversack keeps its own database and caches. It only ever writes here.
+data_dir = ".haversack-data"
+
+# Paths matching these globs (relative to a root) are indexed but flagged as
+# leftovers and never chosen as the primary copy of a duplicate group.
+leftover_patterns = ["_cleanup/**", "_review/**", "Uploaded/**"]
+
+# Each [[roots]] table is one source folder. Roots are read-only.
+#   name        unique short name
+#   path        folder to index
+#   kind        library | consolidated | import | plates | uploads
+#   priority    higher wins when choosing the primary copy (default 50)
+#   include     optional globs; only matching paths are indexed
+#   exclude     optional globs to skip
+#   extensions  optional allowlist (lowercase, no dot); default is all known kinds
+#   enabled     set false to skip the root
+
+[[roots]]
+name = "nas"
+path = "X:/"
+kind = "library"
+priority = 50
+
+[[roots]]
+name = "fdm"
+path = "S:/3D Printing"
+kind = "library"
+priority = 60
+# Paths under a prefix get their own priority.
+[[roots.priority_overrides]]
+prefix = "D&D"
+priority = 100
+
+[[roots]]
+name = "downloads"
+path = "C:/Users/<you>/Downloads"
+kind = "library"
+priority = 30
+exclude = ["Telegram Desktop/**"]
+extensions = [
+    "stl", "obj", "3mf", "ply", "step", "stp", "blend", "ztl", "fbx",
+    "lys", "lyt", "chitubox",
+    "ctb", "cbddlp", "goo", "pwmx", "pwma", "prz", "jxs", "photon", "pws", "gcode", "sl1", "pm3",
+    "zip", "7z", "rar",
+]
+
+[[roots]]
+name = "onedrive"
+path = "C:/Users/<you>/OneDrive/3D"
+kind = "library"
+priority = 30

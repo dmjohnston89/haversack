@@ -1,0 +1,29 @@
+[project]
+name = "haversack"
+version = "0.1.0"
+description = "Self-hosted 3D-model library: find, dedupe and organise your STL collection."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "sqlalchemy>=2",
+    "alembic",
+    "fastapi",
+    "uvicorn",
+    "typer",
+]
+
+[project.scripts]
+haversack = "haversack.cli:app"
+
+[dependency-groups]
+dev = ["pytest", "httpx"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/haversack"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
