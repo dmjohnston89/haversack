@@ -302,3 +302,18 @@ def test_prefix_applied_from_240_chars():
 
     assert not _fs("C:\\" + "a" * 236).startswith(EXT)  # 239 characters
     assert _fs("C:\\" + "a" * 237) == EXT + "C:\\" + "a" * 237  # 240 characters
+
+
+def test_list_files_lists_everything_and_skips_links(tmp_path):
+    from haversack.sources.readonly import list_files
+
+    (tmp_path / "d" / "sub").mkdir(parents=True)
+    for rel in ("d/a.stl", "d/notes.pdf", "d/sub/x.txt", "d/Thumbs.db", "top.bin"):
+        (tmp_path / rel).write_bytes(b"123")
+    errors = []
+    got = {r: s for r, s, _ in list_files(tmp_path, "d", lambda r, e: errors.append(r))}
+    assert got == {"d/a.stl": 3, "d/notes.pdf": 3, "d/sub/x.txt": 3, "d/Thumbs.db": 3} and not errors
+    top = {r for r, _, _ in list_files(tmp_path, "", lambda r, e: None, recursive=False)}
+    assert top == {"top.bin"}
+    missing = []
+    assert list(list_files(tmp_path, "nope", lambda r, e: missing.append(r))) == [] and missing == ["nope"]

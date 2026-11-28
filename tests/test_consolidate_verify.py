@@ -122,7 +122,7 @@ def test_top_level_group_and_header(env):
     verify_plan(session, cfg, pid)
     text = _report(env, pid)
     assert text.count("Haversack never deletes. Remove PC copies yourself, using only folders marked safe.") == 1
-    assert "(top level): safe to remove from PC" in text
+    assert "(not its subfolders): safe to remove from PC" in text
 
 
 def test_source_changed_after_copy_flagged(env):
@@ -200,3 +200,78 @@ def test_target_unreachable_writes_nothing(env):
     with pytest.raises(TargetError):
         verify_plan(session, cfg, pid)
     assert _items(session, pid)["a.stl"].status == "copied"
+
+
+def test_unplanned_kind_file_blocks_folder(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"dir/a.stl": 100, "dir/notes.pdf": 10, "dir/readme.txt": 5, "ok/b.stl": 50})
+    verify_plan(session, cfg, pid)
+    text = _report(env, pid)
+    assert "dir: NOT safe" in text and "2 file(s) on disk" in text
+    assert "ok: safe to remove from PC" in text
+    assert "notes.pdf" not in text.replace("[", "")  # private names are not listed for unaccounted files
+    assert "Source NOT safe as a whole: 1 of 2" in text
+
+
+def test_file_added_after_plan_blocks_folder(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"dir/a.stl": 100})
+    verify_plan(session, cfg, pid)
+    make_tree(tmp / "fdm", {"dir/new.stl": 20})
+    assert "dir: NOT safe" in _report(env, pid)
+
+
+def test_walk_error_blocks_folder(env, monkeypatch):
+    from haversack.consolidate import verifier
+
+    cfg, session, _ = env
+    pid = _copied(env, {"dir/a.stl": 100, "ok/b.stl": 50})
+    verify_plan(session, cfg, pid)
+    real = verifier.list_files
+
+    def flaky(base, rel_dir, on_error, recursive=True):
+        yield from real(base, rel_dir, on_error, recursive)
+        if rel_dir == "dir":
+            on_error("dir/locked", PermissionError("denied"))
+
+    monkeypatch.setattr(verifier, "list_files", flaky)
+    text = _report(env, pid)
+    assert "dir: NOT safe" in text and "ok: safe to remove from PC" in text
+
+
+def test_unreachable_root_at_report_time_not_safe(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"dir/a.stl": 100})
+    verify_plan(session, cfg, pid)
+    (tmp / "fdm").rename(tmp / "fdm-away")
+    text = _report(env, pid)
+    assert "dir: NOT safe" in text and "safe to remove from PC" not in text
+
+
+def test_junk_file_ignored_and_whole_source_safe(env):
+    cfg, session, _ = env
+    pid = _copied(env, {"dir/a.stl": 100, "dir/Thumbs.db": 10})
+    verify_plan(session, cfg, pid)
+    text = _report(env, pid)
+    assert "dir: safe to remove from PC" in text and "1 ignored OS junk" in text
+    assert "Whole source safe to remove: all 1 items verified and nothing else on disk." in text
+
+
+def test_top_level_unaccounted_file_blocks_group_and_source(env):
+    cfg, session, _ = env
+    pid = _copied(env, {"a.stl": 100, "readme.txt": 3, "dir/b.stl": 10})
+    verify_plan(session, cfg, pid)
+    text = _report(env, pid)
+    assert "(not its subfolders): NOT safe" in text
+    assert "Source NOT safe as a whole" in text
+
+
+def test_plan_status_line_and_missing_src_hash(env):
+    cfg, session, _ = env
+    pid = _copied(env, {"a.stl": 100})
+    it = _items(session, pid)["a.stl"]
+    it.src_hash = None
+    session.commit()
+    verify_plan(session, cfg, pid)
+    assert _items(session, pid)["a.stl"].error == "no source hash recorded"
+    assert "Plan status: approved" in _report(env, pid)

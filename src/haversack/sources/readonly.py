@@ -149,3 +149,51 @@ def iter_entries(root: RootConfig, on_error: Callable[[str, Exception], None]) -
                 yield entry
 
     yield from walk("")
+
+
+def list_files(
+    base: Path,
+    rel_dir: str,
+    on_error: Callable[[str, Exception], None],
+    recursive: bool = True,
+) -> Iterator[tuple[str, int, int]]:
+    """Yield (posix rel_path from `base`, size, mtime_ns) for EVERY regular file under base/rel_dir.
+
+    No extension, include/exclude or junk filtering. Never follows directory links; never writes.
+    With recursive=False only files directly in base/rel_dir are listed. Errors go to `on_error`.
+    """
+    base = Path(base)
+    rel_dir = rel_dir.replace("\\", "/").strip("/")
+
+    def walk(rel: str) -> Iterator[tuple[str, int, int]]:
+        try:
+            it = os.scandir(fs_path(base / rel if rel else base))
+        except OSError as exc:
+            on_error(rel, exc)
+            return
+        with it:
+            while True:
+                try:
+                    de = next(it)
+                except StopIteration:
+                    break
+                except OSError as exc:
+                    on_error(rel, exc)
+                    break
+                path = f"{rel}/{de.name}" if rel else de.name
+                try:
+                    if de.is_symlink() or (hasattr(de, "is_junction") and de.is_junction()):
+                        continue
+                    if de.is_dir(follow_symlinks=False):
+                        if recursive:
+                            yield from walk(path)
+                        continue
+                    if not de.is_file(follow_symlinks=False):
+                        continue
+                    st = de.stat(follow_symlinks=False)
+                except OSError as exc:
+                    on_error(path, exc)
+                    continue
+                yield path, st.st_size, st.st_mtime_ns
+
+    yield from walk(rel_dir)

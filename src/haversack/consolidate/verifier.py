@@ -19,7 +19,7 @@ from haversack.config import Config
 from haversack.consolidate.writer import check_target
 from haversack.db.models import ConsolidationItem, ConsolidationPlan
 from haversack.scan.hashing import full_hash
-from haversack.sources.readonly import fs_path
+from haversack.sources.readonly import fs_path, is_junk, list_files
 
 COMMIT_ITEMS = 50
 TOP_LEVEL = "(top level)"
@@ -86,7 +86,10 @@ def verify_plan(
                 values = {"status": "verify_failed", "dst_hash": None, "error": f"unreadable: {exc}"}
                 stats.verify_failed += 1
             else:
-                if src_hash is not None and dst_hash == src_hash:
+                if src_hash is None:
+                    values = {"status": "verify_failed", "dst_hash": dst_hash, "error": "no source hash recorded"}
+                    stats.verify_failed += 1
+                elif dst_hash == src_hash:
                     values = {
                         "status": "verified", "dst_hash": dst_hash, "error": None,
                         "verified_at": datetime.now(timezone.utc),
@@ -112,9 +115,37 @@ def _group_of(rel_path: str) -> tuple[bool, str]:
     return (True, TOP_LEVEL) if len(parts) == 1 else (False, parts[0])
 
 
+def _disk_check(
+    roots: dict[str, Path], root: str, rel_dir: str, recursive: bool, verified: set[str]
+) -> tuple[bool, int, int]:
+    """Judge a group by what is on disk now: (clean, unaccounted files, ignored OS junk files).
+
+    Clean only if the root is reachable, the listing had no errors, and every listed file is a
+    verified item (OS junk files do not block).
+    """
+    root_path = roots.get(root)
+    if root_path is None or not os.path.isdir(fs_path(root_path)):
+        return False, 0, 0
+    errors = unaccounted = junk = 0
+
+    def on_err(_rel: str, _exc: Exception) -> None:
+        nonlocal errors
+        errors += 1
+
+    for rel, _size, _mtime in list_files(root_path, rel_dir, on_err, recursive):
+        if rel in verified:
+            continue
+        if is_junk(rel):
+            junk += 1
+        else:
+            unaccounted += 1
+    return errors == 0 and unaccounted == 0, unaccounted, junk
+
+
 def write_report(session: Session, config: Config, plan_id: int) -> tuple[Path, Path]:
     """Write verify-<id>.md and manifest-<id>.csv under data_dir/consolidate/."""
-    if session.get(ConsolidationPlan, plan_id) is None:
+    plan = session.get(ConsolidationPlan, plan_id)
+    if plan is None:
         raise ValueError(f"no plan {plan_id}")
     roots = {r.name: r.path for r in config.roots}
     items = list(
@@ -147,30 +178,49 @@ def write_report(session: Session, config: Config, plan_id: int) -> tuple[Path, 
                     flagged[key] += 1
                     flagged_items.append((it, state))
 
-    def is_safe(key: tuple) -> bool:
-        c = counts[key]
-        return sum(c.values()) == c.get("verified", 0) and flagged[key] == 0
+    verified_paths: dict[str, set[str]] = defaultdict(set)
+    for it in items:
+        if it.status == "verified":
+            verified_paths[it.root].add(it.rel_path)
 
     total: dict[str, int] = defaultdict(int)
     for c in counts.values():
         for s, n in c.items():
             total[s] += n
     lines = [f"# Verification report, plan {plan_id}", "", f"**{HEADLINE}**", ""]
+    lines += [f"Plan status: {plan.status}", ""]
     lines.append(
         "Items: " + ", ".join(f"{n} {s}" for s, n in sorted(total.items())) + f". Manifest rows: {verified_rows}."
     )
     lines.append("")
     for root in sorted({k[0] for k in counts}):
-        lines += [f"## {root}", ""]
         keys = sorted((k for k in counts if k[0] == root), key=lambda k: (not k[1], k[2].lower()))
+        group_lines = []
+        blocked = 0
         for key in keys:
             c = counts[key]
-            name = key[2]
+            is_top, name = key[1], key[2]
             detail = ", ".join(f"{n} {s}" for s, n in sorted(c.items()))
-            if is_safe(key):
-                lines.append(f"- **{name}: safe to remove from PC** ({detail})")
-                continue
+            label = f"Files directly in {roots.get(root, root)} (not its subfolders)" if is_top else name
             reasons = []
+            safe = sum(c.values()) == c.get("verified", 0) and flagged[key] == 0
+            junk = 0
+            if safe:
+                clean, unaccounted, junk = _disk_check(
+                    roots, root, "" if is_top else name, not is_top, verified_paths[root]
+                )
+                if not clean:
+                    safe = False
+                    reasons.append(
+                        f"{unaccounted} file(s) on disk are not copied and verified (not in the plan), "
+                        "or the folder could not be fully listed"
+                    )
+            if safe:
+                note = f"; {junk} ignored OS junk file(s)" if junk else ""
+                tail = f"({sum(c.values())} files)" if is_top else f"({detail})"
+                group_lines.append(f"- **{label}: safe to remove from PC** {tail}{note}")
+                continue
+            blocked += 1
             if c.get("excluded", 0) or c.get("review", 0):
                 reasons.append(
                     f"{c.get('excluded', 0)} excluded and {c.get('review', 0)} review file(s) were NOT copied; "
@@ -183,8 +233,15 @@ def write_report(session: Session, config: Config, plan_id: int) -> tuple[Path, 
                 reasons.append(
                     f"{flagged[key]} file(s) changed or missing at the source after copy, review before deleting"
                 )
-            lines.append(f"- {name}: NOT safe ({detail}). " + "; ".join(reasons))
-        lines.append("")
+            group_lines.append(f"- {label}: NOT safe ({detail}). " + "; ".join(reasons))
+        whole = blocked == 0 and _disk_check(roots, root, "", True, verified_paths[root])[0]
+        lines += [f"## {root}", ""]
+        if whole:
+            n_items = sum(sum(counts[k].values()) for k in keys)
+            lines.append(f"Whole source safe to remove: all {n_items} items verified and nothing else on disk.")
+        else:
+            lines.append(f"Source NOT safe as a whole: {blocked} of {len(keys)} folders blocked.")
+        lines += [""] + group_lines + [""]
 
     lines += ["## Source changed after copy, review before deleting", ""]
     if flagged_items:
