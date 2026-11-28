@@ -104,7 +104,9 @@ def iter_entries(root: RootConfig, on_error: Callable[[str, Exception], None]) -
         try:
             it = os.scandir(_fs(abs_dir))
         except OSError as exc:
-            on_error(rel_dir or ".", exc)
+            if not rel_dir:
+                raise RootUnavailable(root.name) from exc
+            on_error(rel_dir, exc)
             return
         with it:
             while True:
@@ -113,7 +115,9 @@ def iter_entries(root: RootConfig, on_error: Callable[[str, Exception], None]) -
                 except StopIteration:
                     break
                 except OSError as exc:
-                    on_error(rel_dir or ".", exc)
+                    if not rel_dir:
+                        raise RootUnavailable(root.name) from exc
+                    on_error(rel_dir, exc)
                     break
                 rel = f"{rel_dir}/{de.name}" if rel_dir else de.name
                 try:

@@ -1,5 +1,5 @@
+import ast
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -138,16 +138,86 @@ def test_long_path_open_ro(tmp_path):
     assert entries[0].rel_path.endswith("/model.stl")
 
 
+FORBIDDEN_CALLS = frozenset(
+    "open read_bytes read_text write write_bytes write_text unlink rename replace rmdir remove "
+    "removedirs mkdir makedirs touch chmod copy copyfile copytree move rmtree truncate "
+    "symlink_to hardlink_to".split()
+)
+
+
+def check_source(src: str, allow_open_ro: bool = False) -> list[str]:
+    """Violations of the read-only boundary in `src`.
+
+    `str.replace(a, b)` is allowed (only os/shutil receivers or one-argument Path.replace are flagged).
+    With `allow_open_ro`, the single `open(..., "rb")` inside a function named open_ro is allowed.
+    """
+    tree = ast.parse(src)
+    problems: list[str] = []
+    allowed: set[int] = set()
+    if allow_open_ro:
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef) and fn.name == "open_ro":
+                for c in ast.walk(fn):
+                    if (isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "open"
+                            and len(c.args) == 2 and isinstance(c.args[1], ast.Constant)
+                            and c.args[1].value == "rb" and not c.keywords):
+                        allowed.add(id(c))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[0] == "shutil" for a in node.names):
+            problems.append(f"line {node.lineno}: import shutil")
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "shutil":
+            problems.append(f"line {node.lineno}: import from shutil")
+        elif isinstance(node, ast.Call) and id(node) not in allowed:
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+            if name not in FORBIDDEN_CALLS:
+                continue
+            if name == "replace" and isinstance(f, ast.Attribute):
+                recv = f.value.id if isinstance(f.value, ast.Name) else None
+                if recv not in ("os", "shutil") and len(node.args) == 2:
+                    continue  # str.replace
+            problems.append(f"line {node.lineno}: call to {name}")
+    return problems
+
+
 def test_only_open_ro_used():
-    pattern = re.compile(r"(?<![\w.])open\(")
+    checked = 0
     for sub in ("scan", "sources"):
         d = SRC / sub
         if not d.exists():
             continue
         for py in d.rglob("*.py"):
-            if py.name == "readonly.py":
-                continue
-            assert not pattern.search(py.read_text(encoding="utf-8")), py
-    text = (SRC / "sources" / "readonly.py").read_text(encoding="utf-8")
-    assert not re.search(r"""["'][rb]*[wax+][wabx+]*["']""", text.replace('"rb"', "")), "write mode in readonly.py"
-    assert "os.open" not in text and "write_" not in text
+            is_ro = py.name == "readonly.py" and py.parent.name == "sources"
+            assert check_source(py.read_text(encoding="utf-8"), allow_open_ro=is_ro) == [], py
+            checked += 1
+    assert checked >= 2
+
+
+def test_read_only_checker_flags_violations():
+    for bad in ['p.open("rb")', "p.unlink()", "import shutil", "from shutil import copy",
+                "os.replace(a, b)", "Path(x).read_bytes()", "f.write(b'x')", "open(p, 'wb')"]:
+        assert check_source(bad), bad
+    def fn(name, mode):
+        return "def " + name + "(path):" + chr(10) + "    return open(path, " + repr(mode) + ")" + chr(10)
+
+    assert check_source(fn("open_ro", "rb"), allow_open_ro=True) == []
+    assert check_source(fn("open_ro", "rb")) != []
+    assert check_source(fn("open_ro", "wb"), allow_open_ro=True) != []
+    assert check_source(fn("other", "rb"), allow_open_ro=True) != []
+    assert check_source('x = "a/b".replace("/", "-")') == []
+
+
+def test_root_scandir_failure_raises(tmp_path, monkeypatch):
+    make_tree(tmp_path, {"a.stl": 1})
+    real = os.scandir
+    calls = {"n": 0}
+
+    def flaky(p):
+        calls["n"] += 1
+        if calls["n"] > 1:  # first call is the availability pre-check
+            raise PermissionError("gone")
+        return real(p)
+
+    monkeypatch.setattr("haversack.sources.readonly.os.scandir", flaky)
+    with pytest.raises(RootUnavailable):
+        _walk(_root(tmp_path))
