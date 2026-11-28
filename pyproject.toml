@@ -3,6 +3,8 @@ name = "haversack"
 version = "0.1.0"
 description = "Self-hosted 3D-model library: find, dedupe and organise your STL collection."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "sqlalchemy>=2",
