@@ -221,3 +221,25 @@ def test_root_scandir_failure_raises(tmp_path, monkeypatch):
     monkeypatch.setattr("haversack.sources.readonly.os.scandir", flaky)
     with pytest.raises(RootUnavailable):
         _walk(_root(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows long paths")
+def test_walk_dir_just_under_max_path(tmp_path):
+    # scandir appends "\*", so a 258-character directory already exceeds MAX_PATH without the prefix.
+    name = "d" * (258 - len(str(tmp_path)) - 1)
+    deep = tmp_path / name
+    assert len(str(deep)) == 258
+    os.mkdir(EXT + str(deep))
+    with open(EXT + str(deep / "m.stl"), "wb") as f:
+        f.write(b"abc")
+    entries, errors = _walk(_root(tmp_path))
+    assert errors == []
+    assert [e.rel_path for e in entries] == [f"{name}/m.stl"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows long paths")
+def test_prefix_applied_from_240_chars():
+    from haversack.sources.readonly import _fs
+
+    assert not _fs("C:\\" + "a" * 236).startswith(EXT)  # 239 characters
+    assert _fs("C:\\" + "a" * 237) == EXT + "C:\\" + "a" * 237  # 240 characters

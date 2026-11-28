@@ -133,3 +133,9 @@ def test_report_uses_config_min_dup_size(client):
     assert client.get("/api/dupes/groups").json()["total"] == 0
     assert client.get("/api/dupes/folder-pairs").json() == []
     assert len(client.get("/api/dupes/export.csv").text.splitlines()) == 1
+
+
+def test_job_timing_fields(client):
+    body = client.post("/api/roots/a/scan").json()
+    assert (body["started_at"], body["finished_at"], body["attempts"]) == (None, None, 0)
+    assert client.get("/api/jobs").json()[0]["created_at"].endswith("Z")

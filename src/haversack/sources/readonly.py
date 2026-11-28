@@ -17,7 +17,7 @@ from haversack.kinds import DEFAULT_EXTENSIONS
 
 JUNK_SEGMENTS = frozenset({"__macosx", "#recycle", ".manyfold", "@eadir"})
 JUNK_NAMES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
-_LONG_PATH = 260
+_LONG_PATH = 240  # margin below MAX_PATH (260): scandir appends "\*" and walks add file names
 _EXT_PREFIX = "\\" * 2 + "?" + "\\"  # extended-length path prefix
 
 

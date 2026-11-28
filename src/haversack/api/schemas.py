@@ -30,6 +30,9 @@ class JobOut(BaseModel):
     payload: dict | None
     status: str
     created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    attempts: int = 0
     progress: dict | None = None
     error: str | None = None
 
