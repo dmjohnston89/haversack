@@ -63,3 +63,21 @@ def test_cli_db_init(tmp_path):
     result = CliRunner().invoke(app, ["db", "init", "--config", str(cfg)])
     assert result.exit_code == 0, result.output
     assert (tmp_path / "d" / "haversack.db").is_file()
+
+
+def test_timestamps_roundtrip_aware_utc(config):
+    from datetime import datetime, timedelta, timezone
+
+    engine = init_db(config)
+    factory = session_factory(engine)
+    tz = timezone(timedelta(hours=5))
+    written = datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+    with factory() as session:
+        root = _root(session)
+        root.last_scan_at = written
+        session.commit()
+        root_id = root.id
+    with factory() as session:
+        read = session.get(SourceRoot, root_id).last_scan_at
+    assert read.tzinfo is timezone.utc
+    assert read == written
