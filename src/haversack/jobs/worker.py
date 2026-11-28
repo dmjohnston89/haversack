@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from time import monotonic
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from haversack.config import Config
@@ -100,13 +101,19 @@ def run_worker(config: Config, once: bool = False, poll_seconds: float = 2.0) ->
                 logger.info("re-queued %d stale running job(s)", stale)
             try:
                 while True:
-                    job = claim_next(session)
-                    if job is not None:
-                        _run_job(session, config, job)
-                    elif once:
-                        return
-                    else:
+                    try:
+                        job = claim_next(session)
+                        if job is not None:
+                            _run_job(session, config, job)
+                            continue
+                    except OperationalError as exc:  # e.g. "database is locked": back off, keep running
+                        session.rollback()
+                        logger.warning("database busy, retrying: %s", exc)
                         time.sleep(poll_seconds)
+                        continue
+                    if once:
+                        return
+                    time.sleep(poll_seconds)
             except KeyboardInterrupt:
                 session.rollback()
                 logger.info("worker interrupted; exiting")

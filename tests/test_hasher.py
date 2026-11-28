@@ -18,7 +18,7 @@ def _setup(tmp_path, roots):
     for name, files in roots.items():
         src = make_tree(tmp_path / name, files)
         rcs.append(RootConfig(name=name, path=src, kind="library", priority=50))
-    cfg = Config(data_dir=tmp_path / "data", roots=rcs, leftover_patterns=[])
+    cfg = Config(data_dir=tmp_path / "data", roots=rcs, leftover_patterns=[], min_dup_size=0)
     engine = init_db(cfg)
     session = session_factory(engine)()
     sync_roots(session, cfg)
@@ -135,7 +135,7 @@ def test_cli_hash(tmp_path):
 
     from haversack.cli import app
 
-    src = make_tree(tmp_path / "src", {"a.stl": b"k" * 30, "b.stl": b"k" * 30})
+    src = make_tree(tmp_path / "src", {"a.stl": b"k" * 5000, "b.stl": b"k" * 5000})
     cfgfile = tmp_path / "haversack.toml"
     cfgfile.write_text(
         f'data_dir = "{(tmp_path / "data").as_posix()}"\n\n[[roots]]\nname = "lib"\npath = "{src.as_posix()}"\nkind = "library"\n'
@@ -145,3 +145,67 @@ def test_cli_hash(tmp_path):
     result = runner.invoke(app, ["hash", "--config", str(cfgfile)])
     assert result.exit_code == 0, result.output
     assert "full_hashed=2" in result.output and "files_created=1" in result.output
+
+
+def test_no_write_lock_held_during_source_reads(make_env, monkeypatch):
+    from conftest import try_concurrent_write
+
+    same, other = b"s" * 64, b"o" * 80
+    cfg, session = make_env({"r": {"a.stl": same, "b.stl": same, "c.stl": other, "d.stl": other, "e.stl": 3}})
+    errors = []
+
+    def spy(real):
+        calls = []
+
+        def wrapped(*args):
+            calls.append(1)
+            if len(calls) == 2:  # mid-batch: earlier results are pending
+                errors.append(try_concurrent_write(cfg.db_path))
+            return real(*args)
+
+        return wrapped
+
+    monkeypatch.setattr(hasher, "quick_fp", spy(hasher.quick_fp))
+    monkeypatch.setattr(hasher, "full_hash", spy(hasher.full_hash))
+    stats = hash_pending(session, cfg)
+    assert errors == [None, None]
+    assert stats.full_hashed == 4 and stats.errors == 0
+
+
+def test_root_added_mid_run_is_skipped(make_env):
+    from haversack.db.models import SourceRoot
+
+    cfg, session = make_env({"r": {"a.stl": 5}})
+    late = SourceRoot(name="late", path="/late", kind="library", priority=50)
+    session.add(late)
+    session.flush()
+    session.add(Location(
+        root_id=late.id, rel_path="x.stl", size=9, mtime_ns=1, ext="stl", kind="mesh", priority=50, missing=False,
+    ))
+    session.commit()
+    real_scalars = session.scalars
+    first = []
+
+    def scalars(stmt, *a, **kw):  # hide the late root from the run's initial root lookup
+        res = list(real_scalars(stmt, *a, **kw))
+        if not first:
+            first.append(1)
+            res = [r for r in res if getattr(r, "name", None) != "late"]
+        return iter(res)
+
+    session.scalars = scalars
+    try:
+        stats = hash_pending(session, cfg)
+    finally:
+        del session.scalars
+    assert stats.fingerprinted == 1 and stats.errors == 0
+    assert _loc(session, "x.stl").quick_fp is None
+
+
+def test_tiny_duplicates_not_full_hashed(make_env):
+    lic = b"L" * 1024
+    cfg, session = make_env({"r": {f"pack{i}/license.txt": lic for i in range(300)}})
+    cfg.min_dup_size = 4096
+    stats = hash_pending(session, cfg)
+    assert stats.fingerprinted == 300 and stats.full_hashed == 0
+    assert session.scalars(select(File)).all() == []

@@ -11,6 +11,7 @@ ROOT_KINDS: tuple[str, ...] = get_args(RootKind)
 
 DEFAULT_DATA_DIR = ".haversack-data"
 DEFAULT_LEFTOVER_PATTERNS = ["_cleanup/**", "_review/**", "Uploaded/**"]
+DEFAULT_MIN_DUP_SIZE = 4096
 
 
 @dataclass
@@ -32,6 +33,7 @@ class Config:
     roots: list[RootConfig]
     leftover_patterns: list[str]
     db_path: Path | None = None
+    min_dup_size: int = DEFAULT_MIN_DUP_SIZE  # smaller files never form duplicate groups
 
     def __post_init__(self) -> None:
         if self.db_path is None:

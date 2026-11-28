@@ -20,3 +20,21 @@ def make_tree(base, files):
             content = random.Random(zlib.crc32(rel.encode("utf-8"))).randbytes(content)
         p.write_bytes(content)
     return base
+
+
+def try_concurrent_write(db_path) -> str | None:
+    """Insert a Job through a separate connection with a short busy timeout; return the error, if any."""
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path), timeout=0.2)
+    try:
+        conn.execute(
+            "INSERT INTO job (kind, payload, status, attempts, created_at) "
+            "VALUES ('probe', '{}', 'done', 0, '2026-01-01 00:00:00.000000')"
+        )
+        conn.commit()
+        return None
+    except sqlite3.OperationalError as exc:
+        return str(exc)
+    finally:
+        conn.close()

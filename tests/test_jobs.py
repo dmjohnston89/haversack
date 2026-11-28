@@ -10,6 +10,11 @@ from haversack.jobs.queue import claim_next, complete, enqueue, fail, reset_stal
 from haversack.jobs.worker import JOB_HANDLERS, run_worker
 
 
+@pytest.fixture(autouse=True)
+def _keep_test_priority(monkeypatch):
+    monkeypatch.setattr(worker, "_lower_priority", lambda: None)
+
+
 @pytest.fixture
 def env(tmp_path):
     cfg = Config(data_dir=tmp_path / "data", roots=[], leftover_patterns=[])
@@ -123,6 +128,7 @@ def test_scan_job_chains_hash(tmp_path):
         data_dir=tmp_path / "data",
         roots=[RootConfig(name="r", path=src, kind="library", priority=50)],
         leftover_patterns=[],
+        min_dup_size=0,
     )
     engine = init_db(cfg)
     session = session_factory(engine)()
@@ -177,3 +183,23 @@ def test_progress_throttled(env, monkeypatch):
     run_worker(cfg, once=True)
     assert seen == [{"i": 0}, {"i": 0}, {"i": 0}, {"i": 3}, {"i": 3}]  # writes at t=0 and t=1.5 only
     assert _job(session, j.id).progress == {"done": True}
+
+
+def test_worker_survives_locked_database(env, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    cfg, session = env
+    real = worker.claim_next
+    calls = []
+
+    def flaky(s):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OperationalError("UPDATE job", {}, Exception("database is locked"))
+        return real(s)
+
+    monkeypatch.setattr(worker, "claim_next", flaky)
+    monkeypatch.setitem(JOB_HANDLERS, "ok", lambda s, c, p, pr: {"n": 1})
+    j = enqueue(session, "ok", {})
+    run_worker(cfg, once=True, poll_seconds=0)
+    assert _job(session, j.id).status == "done" and len(calls) >= 2

@@ -105,6 +105,17 @@ def scan_root(
         )
     }
     seen_ids: set[int] = set()
+    # Reconciled rows wait here until the commit point, so no write transaction stays open while walking.
+    new_rows: list[Location] = []
+    updates: list[dict] = []
+
+    def write_pending() -> None:
+        session.add_all(new_rows)
+        if updates:
+            session.execute(update(Location), updates)  # executemany, by primary key
+        new_rows.clear()
+        updates.clear()
+
     status = "failed"
     try:
         for entry in iter_entries(root_cfg, on_error):
@@ -115,7 +126,7 @@ def scan_root(
             leftover = matches_any(rel, config.leftover_patterns)
             row = existing.get(rel)
             if row is None:
-                session.add(Location(
+                new_rows.append(Location(
                     root_id=root_id, rel_path=rel, member_path=None, size=entry.size,
                     mtime_ns=entry.mtime_ns, ext=entry.ext, kind=kind, is_leftover=leftover,
                     priority=prio, first_seen=started, last_seen=started, missing=False,
@@ -124,7 +135,7 @@ def scan_root(
             else:
                 lid, size, mtime, _missing, old_prio, old_left = row
                 seen_ids.add(lid)
-                values: dict = {"last_seen": started, "missing": False}
+                values: dict = {"id": lid, "last_seen": started, "missing": False}
                 if size == entry.size and mtime == entry.mtime_ns:
                     stats.unchanged += 1
                 else:
@@ -137,12 +148,14 @@ def scan_root(
                     values["priority"] = prio
                 if old_left != leftover:
                     values["is_leftover"] = leftover
-                session.execute(update(Location).where(Location.id == lid).values(**values))
+                updates.append(values)
             if stats.seen % COMMIT_EVERY == 0:
+                write_pending()
                 session.commit()
                 if progress:
                     progress(stats)
 
+        write_pending()
         # Walk completed: mark rows the walk did not see, except under subtrees/files that errored.
         to_mark = [
             lid for rel, (lid, _s, _m, missing, _p, _l) in existing.items()

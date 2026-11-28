@@ -1,8 +1,12 @@
 """Resumable hashing: quick fingerprints, then full hashes of duplicate candidates.
 
 Phase 1 fingerprints every Location lacking a `quick_fp`. Phase 2 full-hashes Locations
-sharing `(size, quick_fp)` with another one. Phase 3 (`mode="all"`) full-hashes the rest.
-Progress is committed in batches, so an interrupted run resumes where it stopped.
+of at least `config.min_dup_size` bytes sharing `(size, quick_fp)` with another one.
+Phase 3 (`mode="all"`) full-hashes the rest.
+
+Source reads happen with no write transaction open: results are collected in memory and
+applied together, then committed in batches, so an interrupted run resumes where it stopped
+and other writers (API, worker, scans) are never blocked by slow source I/O.
 Source files are read only through `quick_fp` / `full_hash` (both use `open_ro`).
 """
 
@@ -47,6 +51,10 @@ def _abs_path(root_path: str, rel_path: str) -> Path:
     return Path(root_path).joinpath(*rel_path.split("/"))
 
 
+def _error(exc: OSError) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
 def hash_pending(
     session: Session,
     config: Config,
@@ -55,70 +63,28 @@ def hash_pending(
     should_stop: Callable[[], bool] = lambda: False,
 ) -> HashStats:
     stats = HashStats()
-    pending = {"files": 0, "bytes": 0}
+    # Results read from sources but not yet written: (location, quick_fp, digest, error).
+    batch: list[tuple[Location, str | None, str | None, str | None]] = []
+    pending_bytes = 0
     root_paths = {r.id: r.path for r in session.scalars(select(SourceRoot))}
 
-    def flush() -> bool:
-        """Commit; True means the caller asked to stop."""
-        session.commit()
-        pending["files"] = pending["bytes"] = 0
-        if progress is not None:
-            progress(stats)
-        return should_stop()
-
-    def tick(nbytes: int) -> bool:
-        pending["files"] += 1
-        pending["bytes"] += nbytes
-        if pending["files"] < COMMIT_EVERY_FILES and pending["bytes"] < COMMIT_EVERY_BYTES:
-            return False
-        return flush()
-
-    def ids_where(*extra) -> list[int]:
-        stmt = select(Location.id).join(SourceRoot, SourceRoot.id == Location.root_id)
-        return list(session.scalars(stmt.where(_eligible(*extra)).order_by(Location.id)))
-
-    def locations(ids: list[int]) -> Iterator[tuple[Location, Path]]:
-        for loc_id in ids:
-            loc = session.get(Location, loc_id)
-            if loc is not None:
-                yield loc, _abs_path(root_paths[loc.root_id], loc.rel_path)
-
-    def fail(loc: Location, exc: OSError) -> None:
-        loc.error = f"{type(exc).__name__}: {exc}"
-        stats.errors += 1
-
-    # Phase 1: quick fingerprints.
-    for loc, path in locations(ids_where(Location.quick_fp.is_(None))):
-        nbytes = 0
-        try:
-            loc.quick_fp = quick_fp(path, loc.size)
-        except OSError as exc:
-            fail(loc, exc)
-        else:
-            loc.error = None
-            stats.fingerprinted += 1
-            nbytes = min(loc.size, _QUICK_READ_MAX)
-            stats.bytes_read += nbytes
-        if tick(nbytes):
-            return stats
-
-    def full_hash_all(ids: list[int]) -> bool:
-        """Full-hash the given Locations; True means stop requested."""
-        for loc, path in locations(ids):
-            if loc.file_id is not None:
-                continue
-            nbytes = 0
-            try:
-                digest = full_hash(path)
-            except OSError as exc:
-                fail(loc, exc)
-            else:
-                nbytes = loc.size
-                stats.bytes_read += nbytes
-                stats.full_hashed += 1
-                f = session.scalar(select(File).where(File.hash == digest))
+    def apply() -> None:
+        """Write the batch's results; File rows are get-or-created once per digest."""
+        digests = {d for _, _, d, _ in batch if d is not None}
+        files: dict[str, File] = {}
+        if digests:
+            files = {f.hash: f for f in session.scalars(select(File).where(File.hash.in_(digests)))}
+        for loc, fp, digest, error in batch:
+            if error is not None:
+                loc.error = error
+                stats.errors += 1
+            elif fp is not None:
+                loc.quick_fp = fp
+                loc.error = None
+            elif digest is not None:
+                f = files.get(digest)
                 if f is None:
-                    f = File(hash=digest, size=loc.size, ext=loc.ext, kind=loc.kind)
+                    f = files[digest] = File(hash=digest, size=loc.size, ext=loc.ext, kind=loc.kind)
                     session.add(f)
                     session.flush()
                     stats.files_created += 1
@@ -128,15 +94,82 @@ def hash_pending(
                 else:
                     loc.file_id = f.id
                     loc.error = None
-            if tick(nbytes):
-                return True
-        return False
 
-    # Phase 2: candidates sharing (size, quick_fp) with another Location.
+    def commit() -> bool:
+        """Apply and commit the batch; True means the caller asked to stop."""
+        nonlocal pending_bytes
+        if not batch:
+            return False
+        apply()
+        session.commit()
+        batch.clear()
+        pending_bytes = 0
+        if progress is not None:
+            progress(stats)
+        return should_stop()
+
+    def tick(item: tuple, nbytes: int) -> bool:
+        nonlocal pending_bytes
+        batch.append(item)
+        pending_bytes += nbytes
+        if len(batch) < COMMIT_EVERY_FILES and pending_bytes < COMMIT_EVERY_BYTES:
+            return False
+        return commit()
+
+    def ids_where(*extra) -> list[int]:
+        stmt = select(Location.id).join(SourceRoot, SourceRoot.id == Location.root_id)
+        return list(session.scalars(stmt.where(_eligible(*extra)).order_by(Location.id)))
+
+    def locations(ids: list[int]) -> Iterator[tuple[Location, Path]]:
+        # Nothing is modified until apply(), so these loads never autoflush a write.
+        for loc_id in ids:
+            loc = session.get(Location, loc_id)
+            if loc is None:
+                continue
+            root_path = root_paths.get(loc.root_id)
+            if root_path is None:  # root added after this run started; next run picks it up
+                continue
+            yield loc, _abs_path(root_path, loc.rel_path)
+
+    # Phase 1: quick fingerprints.
+    for loc, path in locations(ids_where(Location.quick_fp.is_(None))):
+        try:
+            fp = quick_fp(path, loc.size)
+        except OSError as exc:
+            stop = tick((loc, None, None, _error(exc)), 0)
+        else:
+            stats.fingerprinted += 1
+            nbytes = min(loc.size, _QUICK_READ_MAX)
+            stats.bytes_read += nbytes
+            stop = tick((loc, fp, None, None), nbytes)
+        if stop:
+            return stats
+    if commit():  # phase 2 selects on the committed fingerprints
+        return stats
+
+    def full_hash_all(ids: list[int]) -> bool:
+        """Full-hash the given Locations; True means stop requested."""
+        for loc, path in locations(ids):
+            if loc.file_id is not None:
+                continue
+            try:
+                digest = full_hash(path)
+            except OSError as exc:
+                stop = tick((loc, None, None, _error(exc)), 0)
+            else:
+                stats.bytes_read += loc.size
+                stats.full_hashed += 1
+                stop = tick((loc, None, digest, None), loc.size)
+            if stop:
+                return True
+        return commit()
+
+    # Phase 2: candidates sharing (size, quick_fp) with another Location; tiny files never form groups.
+    candidate = _eligible(Location.quick_fp.is_not(None), Location.size >= config.min_dup_size)
     dup_groups = (
         select(Location.size, Location.quick_fp)
         .join(SourceRoot, SourceRoot.id == Location.root_id)
-        .where(_eligible(Location.quick_fp.is_not(None)))
+        .where(candidate)
         .group_by(Location.size, Location.quick_fp)
         .having(func.count() >= 2)
         .subquery()
@@ -154,8 +187,6 @@ def hash_pending(
         return stats
 
     # Phase 3: everything else.
-    if mode == "all" and full_hash_all(ids_where(Location.file_id.is_(None))):
-        return stats
-
-    flush()
+    if mode == "all":
+        full_hash_all(ids_where(Location.file_id.is_(None)))
     return stats

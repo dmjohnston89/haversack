@@ -286,3 +286,24 @@ def test_scan_leaves_sources_untouched(env):
     scan_root(session, cfg, "lib")
     hash_pending(session, cfg, mode="all")
     assert snapshot() == before
+
+
+def test_no_write_lock_held_during_walk(env, monkeypatch):
+    from conftest import try_concurrent_write
+
+    cfg, session, src = env
+    scan_root(session, cfg, "lib")
+    (src / "Heroes" / "new.stl").write_bytes(b"n" * 12)
+    errors = []
+    real = scanner.iter_entries
+
+    def spy(root_cfg, on_error):
+        for i, entry in enumerate(real(root_cfg, on_error)):
+            if i == 2:  # earlier rows already reconciled, not yet committed
+                errors.append(try_concurrent_write(cfg.db_path))
+            yield entry
+
+    monkeypatch.setattr(scanner, "iter_entries", spy)
+    stats = scan_root(session, cfg, "lib")
+    assert errors == [None]
+    assert (stats.new, stats.unchanged) == (1, 3)
