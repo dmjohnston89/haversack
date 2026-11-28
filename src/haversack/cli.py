@@ -269,8 +269,11 @@ def _progress(unit: str):
             return
         last = now
         elapsed = max(now - start, 1e-9)
-        extra = f", {_gb(stats.bytes)} GB" if hasattr(stats, "bytes") else ""
-        typer.echo(f"{done:,}/{total:,} {unit}{extra}, {done / elapsed:.1f} items/s")
+        if hasattr(stats, "bytes"):
+            rate = f", {_gb(stats.bytes)} GB copied, {stats.bytes / GB / elapsed:.3f} GB/s"
+        else:
+            rate = f", {done / elapsed:.1f} {unit}/s"
+        typer.echo(f"{done:,}/{total:,} {unit} done{rate}")
 
     return cb
 
@@ -323,7 +326,13 @@ def consolidate_copy(
     limit: int | None = typer.Option(None, "--limit", min=1, help="Attempt at most this many items."),
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
 ) -> None:
-    """Copy the items of an approved plan to the target (never overwrites)."""
+    """Copy the items of an approved plan to the target (never overwrites).
+
+    Exit codes: 0 finished (failed or conflict items only print a warning); 1 unknown plan or no
+    [consolidate] section; 2 plan not approved; 3 target problem (missing, aliasing a source, link,
+    or config changed since the plan); 4 stopped early (target lost or disk full) or a source root
+    was unavailable, so the run is incomplete: run it again; 130 interrupted.
+    """
     from haversack.consolidate.copier import copy_plan
     from haversack.consolidate.writer import TargetError
 
@@ -346,8 +355,20 @@ def consolidate_copy(
             f"source_missing={s.source_missing} conflict={s.conflict} failed={s.failed} bytes={s.bytes} "
             f"({_gb(s.bytes)} GB)"
         )
+        if s.failed or s.conflict:
+            typer.echo(
+                f"WARNING: {s.failed} failed and {s.conflict} conflict item(s); see `haversack consolidate status`"
+                f" (failed items are retried by running copy again; conflicts need a hand fix)."
+            )
+        incomplete = False
         if s.roots_unavailable:
-            typer.echo(f"roots unavailable: {', '.join(s.roots_unavailable)}")
+            typer.echo(f"roots unavailable: {', '.join(s.roots_unavailable)}", err=True)
+            incomplete = True
+        if s.stopped:
+            typer.echo(f"stopped early: {s.stopped}; fix it and run copy again", err=True)
+            incomplete = True
+        if incomplete:
+            raise typer.Exit(4)
 
 
 @consolidate_app.command("verify")
@@ -355,7 +376,10 @@ def consolidate_verify(
     plan_id: int = typer.Argument(..., help="Plan id."),
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
 ) -> None:
-    """Hash every copied file at the target and write the report."""
+    """Hash every copied file at the target and write the report.
+
+    Exit 4 when the target was lost part-way (the rest stays unverified; run verify again).
+    """
     from haversack.consolidate.verifier import verify_plan, write_report
     from haversack.consolidate.writer import TargetError
 
@@ -376,11 +400,14 @@ def consolidate_verify(
         )
         for p in write_report(session, cfg, plan_id):
             typer.echo(str(p))
+        if s.stopped_target_lost:
+            typer.echo("stopped early: the target was lost; run verify again", err=True)
+            raise typer.Exit(4)
 
 
 @consolidate_app.command("status")
 def consolidate_status(
-    plan_id: int | None = typer.Argument(None, help="Plan id (default: the latest)."),
+    plan_id: int | None = typer.Argument(None, help="Plan id (default: the latest that is not still building)."),
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
 ) -> None:
     """Show a plan's status and item counts."""
@@ -390,7 +417,9 @@ def consolidate_status(
 
     with _consolidate_session(config, need_section=False) as (_cfg, session):
         if plan_id is None:
-            plan_id = session.scalar(select(func.max(ConsolidationPlan.id)))
+            plan_id = session.scalar(
+                select(func.max(ConsolidationPlan.id)).where(ConsolidationPlan.status != "building")
+            ) or session.scalar(select(func.max(ConsolidationPlan.id)))
             if plan_id is None:
                 typer.echo("No consolidation plans yet.")
                 return

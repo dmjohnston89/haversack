@@ -8,6 +8,7 @@ is never overwritten.
 
 import contextlib
 import hashlib
+import json
 import os
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -51,7 +52,15 @@ def resolve_unc(path: str) -> str:
     return buf.value.rstrip("\\") + path[2:]
 
 
+_EXT = "\\" * 2 + "?" + "\\"  # extended-length prefix
+
+
 def _norm(path: str) -> str:
+    path = str(path)
+    if path.startswith(_EXT + "UNC" + "\\"):
+        path = "\\" + path[len(_EXT) + 3:]
+    elif path.startswith(_EXT):
+        path = path[len(_EXT):]
     return os.path.normcase(path.replace("/", "\\")).rstrip("\\")
 
 
@@ -88,6 +97,48 @@ def check_target(config: Config) -> Path:
     return target
 
 
+def plan_paths(config: Config) -> dict:
+    """The resolved target and source root paths a plan is built against (stored in its summary)."""
+    if config.consolidate is None:
+        raise TargetError("no [consolidate] section in the config")
+    wanted = {s.root for s in config.consolidate.sources}
+    return {
+        "target": os.path.realpath(config.consolidate.target),
+        "roots": {r.name: os.path.realpath(r.path) for r in config.roots if r.name in wanted},
+    }
+
+
+def check_plan_paths(plan, config: Config) -> None:
+    """Refuse (TargetError) when the config's target or source roots differ from those the plan was built with."""
+    try:
+        recorded = json.loads(plan.summary or "{}").get("paths")
+    except ValueError:
+        recorded = None
+    if not recorded or "target" not in recorded:
+        raise TargetError(f"plan {plan.id} has no recorded target/root paths; re-plan it")
+    now = plan_paths(config)
+    if _norm(recorded["target"]) != _norm(now["target"]):
+        raise TargetError(
+            f"the target is {now['target']!r} but plan {plan.id} was made for {recorded['target']!r}; "
+            "re-plan (and re-approve) after changing the config"
+        )
+    for name, path in recorded.get("roots", {}).items():
+        current = now["roots"].get(name)
+        if current is None or _norm(current) != _norm(path):
+            raise TargetError(
+                f"root {name!r} is {current!r} but plan {plan.id} was made for {path!r}; "
+                "re-plan (and re-approve) after changing the config"
+            )
+
+
+def _check_inside_target(target: Path, folder: Path, dest_rel: str) -> None:
+    """Refuse (TargetError) when `folder` resolves (links followed) to somewhere outside `target`."""
+    real_target = os.path.realpath(target)
+    real = os.path.realpath(fs_path(folder, force=True))
+    if not _within(real, real_target):
+        raise TargetError(f"{dest_rel}: {str(folder)!r} resolves to {real!r}, outside the target (a link?)")
+
+
 def _dest_path(target: Path, dest_rel: str) -> Path:
     if not dest_rel or PurePosixPath(dest_rel).is_absolute() or PureWindowsPath(dest_rel).anchor:
         raise ValueError(f"destination {dest_rel!r} is not a relative path")
@@ -98,7 +149,7 @@ def _dest_path(target: Path, dest_rel: str) -> Path:
 
 
 def _partial(dest: Path) -> str:
-    return fs_path(str(dest) + PARTIAL_SUFFIX)
+    return fs_path(str(dest) + PARTIAL_SUFFIX, force=True)
 
 
 def remove_stale_partial(target: Path, dest_rel: str) -> bool:
@@ -117,12 +168,14 @@ def _write_chunk(fout, data: bytes) -> None:
 def copy_file(src: Path, target: Path, dest_rel: str, expect: tuple[int, int] | None = None) -> tuple[str, bool]:
     """Copy `src` to `<target>/<dest_rel>`. Returns (blake2b-256 hex of the source bytes, created).
 
+    Raises TargetError when the destination folder resolves outside `target` (a link).
     `created` is False when an identical file was already there. Raises ConflictError when a
     different file is, ValueError when `dest_rel` would leave `target`, and SourceChangedError when
     `expect` (size, mtime_ns) does not match the source before, or after, streaming it.
     """
     dest = _dest_path(target, dest_rel)
-    fs_dest = fs_path(dest)
+    fs_dest = fs_path(dest, force=True)
+    _check_inside_target(target, dest.parent, dest_rel)
     if os.path.lexists(fs_dest):
         if not os.path.isfile(fs_dest):
             raise ConflictError(f"{dest_rel}: destination exists and is not a file")
@@ -130,7 +183,8 @@ def copy_file(src: Path, target: Path, dest_rel: str, expect: tuple[int, int] | 
         if digest == full_hash(dest):
             return digest, False
         raise ConflictError(f"{dest_rel}: a different file already exists")
-    os.makedirs(fs_path(dest.parent), exist_ok=True)
+    os.makedirs(fs_path(dest.parent, force=True), exist_ok=True)
+    _check_inside_target(target, dest.parent, dest_rel)
     partial = _partial(dest)
     if os.path.isfile(partial):  # our own leftover from an interrupted run
         os.remove(partial)

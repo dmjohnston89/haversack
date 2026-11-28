@@ -16,10 +16,10 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from haversack.config import Config
-from haversack.consolidate.writer import check_target
+from haversack.consolidate.writer import check_plan_paths, check_target
 from haversack.db.models import ConsolidationItem, ConsolidationPlan
 from haversack.scan.hashing import full_hash
-from haversack.sources.readonly import fs_path, is_junk, list_files
+from haversack.sources.readonly import fs_path, is_os_junk_file, list_files
 
 COMMIT_ITEMS = 50
 TOP_LEVEL = "(top level)"
@@ -31,6 +31,7 @@ class VerifyStats:
     verified: int = 0
     verify_failed: int = 0
     source_changed_after_copy: int = 0
+    stopped_target_lost: bool = False  # the target vanished mid-run; the remaining items stay `copied`
 
 
 def _source_state(roots: dict[str, Path], root: str, rel_path: str, size: int, mtime_ns: int) -> str | None:
@@ -54,17 +55,23 @@ def verify_plan(
     *,
     on_progress: Callable[[VerifyStats, int, int], None] | None = None,
 ) -> VerifyStats:
-    """Hash the destination of every `copied` item; resumable, since only `copied` items are touched."""
-    if session.get(ConsolidationPlan, plan_id) is None:
+    """Hash the destination of every `copied` or `verify_failed` item; resumable and safe to rerun.
+
+    Re-hashing is read-only, so a `verify_failed` item (a share drop, a repaired copy) is retried.
+    If the target disappears while hashing, the run stops and the remaining items stay `copied`.
+    """
+    plan = session.get(ConsolidationPlan, plan_id)
+    if plan is None:
         raise ValueError(f"no plan {plan_id}")
     target = check_target(config)
+    check_plan_paths(plan, config)
     roots = {r.name: r.path for r in config.roots}
     rows = session.execute(
         select(
             ConsolidationItem.id, ConsolidationItem.root, ConsolidationItem.rel_path, ConsolidationItem.size,
             ConsolidationItem.mtime_ns, ConsolidationItem.dest_rel, ConsolidationItem.src_hash,
         )
-        .where(ConsolidationItem.plan_id == plan_id, ConsolidationItem.status == "copied")
+        .where(ConsolidationItem.plan_id == plan_id, ConsolidationItem.status.in_(("copied", "verify_failed")))
         .order_by(ConsolidationItem.id)
     ).all()
     session.commit()  # no database lock is held while hashing
@@ -83,6 +90,9 @@ def verify_plan(
             try:
                 dst_hash = full_hash(Path(fs_path(target / dest_rel)))
             except OSError as exc:
+                if not os.path.isdir(fs_path(target)):  # the share dropped: not this file's fault
+                    stats.stopped_target_lost = True
+                    break
                 values = {"status": "verify_failed", "dst_hash": None, "error": f"unreadable: {exc}"}
                 stats.verify_failed += 1
             else:
@@ -120,8 +130,9 @@ def _disk_check(
 ) -> tuple[bool, int, int]:
     """Judge a group by what is on disk now: (clean, unaccounted files, ignored OS junk files).
 
-    Clean only if the root is reachable, the listing had no errors, and every listed file is a
-    verified item (OS junk files do not block).
+    Clean only if the root is reachable, the listing had no errors, no symlink/junction was met, and
+    every listed file is a verified item. Only OS litter (Thumbs.db, .DS_Store, ._*, __MACOSX/) is
+    ignored: real files under #recycle, @eaDir or .manyfold were never copied and block the group.
     """
     root_path = roots.get(root)
     if root_path is None or not os.path.isdir(fs_path(root_path)):
@@ -132,14 +143,30 @@ def _disk_check(
         nonlocal errors
         errors += 1
 
-    for rel, _size, _mtime in list_files(root_path, rel_dir, on_err, recursive):
+    def on_link(_rel: str) -> None:
+        nonlocal unaccounted
+        unaccounted += 1  # a link is never copied; what it points to may be the only copy
+
+    for rel, _size, _mtime in list_files(root_path, rel_dir, on_err, recursive, on_link=on_link):
         if rel in verified:
             continue
-        if is_junk(rel):
+        if is_os_junk_file(rel):
             junk += 1
         else:
             unaccounted += 1
     return errors == 0 and unaccounted == 0, unaccounted, junk
+
+
+def _guidance(it: ConsolidationItem, plan: ConsolidationPlan) -> str:
+    """How to recover from an item that did not verify."""
+    if it.status == "verify_failed" and it.error == "hash mismatch":
+        dest = f"{plan.target}/{it.dest_rel}"
+        return f" (the copy at {dest} is bad: delete it yourself, then re-plan)"
+    if it.status in ("source_changed", "source_missing"):
+        return " (re-plan to pick these up)"
+    if it.status == "conflict":
+        return " (a different file already exists at the destination; resolve it by hand)"
+    return ""
 
 
 def write_report(session: Session, config: Config, plan_id: int) -> tuple[Path, Path]:
@@ -253,7 +280,7 @@ def write_report(session: Session, config: Config, plan_id: int) -> tuple[Path, 
     if rest:
         for it in rest:
             extra = f": {it.error}" if it.error else ""
-            lines.append(f"- [{it.status}] {it.root}/{it.rel_path}{extra}")
+            lines.append(f"- [{it.status}] {it.root}/{it.rel_path}{extra}{_guidance(it, plan)}")
     else:
         lines.append("None.")
     lines.append("")

@@ -38,3 +38,46 @@ def try_concurrent_write(db_path) -> str | None:
         return str(exc)
     finally:
         conn.close()
+
+
+def make_dir_link(link, target):
+    """Create a directory symlink (or, on Windows, a junction) `link` -> `target`; skip the test if impossible."""
+    import os
+    import sys
+
+    import pytest
+
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if sys.platform == "win32":
+        try:
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+            return
+        except OSError:
+            pass
+    pytest.skip("cannot create a directory link here")
+
+
+def make_raw_file(path, data=b"x"):
+    """Create a file (and its parents) without Windows path normalisation, so awkward names survive."""
+    import os
+    import sys
+
+    def raw(q):
+        return "\\" * 2 + "?" + "\\" + q if sys.platform == "win32" else q
+
+    p = os.path.normpath(str(path))  # abspath would strip a trailing dot or space
+    missing = []
+    d = os.path.dirname(p)
+    while not os.path.isdir(raw(d)):
+        missing.append(d)
+        d = os.path.dirname(d)
+    for d in reversed(missing):
+        os.mkdir(raw(d))
+    with open(raw(p), "wb") as f:
+        f.write(data)

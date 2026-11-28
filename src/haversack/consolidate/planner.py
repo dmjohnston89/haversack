@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from haversack.config import Config, ConsolidateSource
 from haversack.db.models import ConsolidationItem, ConsolidationPlan
+from haversack.consolidate.writer import plan_paths
 from haversack.kinds import kind_for_ext
 from haversack.sources.readonly import Entry, fs_path, iter_entries, open_ro
 
@@ -142,7 +143,7 @@ def build_plan(session: Session, config: Config) -> int:
         .values(status="superseded")
     )
     built = session.get(ConsolidationPlan, plan_id)
-    built.summary = json.dumps(asdict(summary))
+    built.summary = json.dumps({**asdict(summary), "paths": plan_paths(config)})
     built.status = "draft"
     session.commit()
     return plan_id

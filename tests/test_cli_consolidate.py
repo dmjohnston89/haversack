@@ -161,3 +161,84 @@ def test_cli_copy_limit(env):
     finally:
         session.close()
         engine.dispose()
+
+
+def test_cli_status_skips_building_plan(env):
+    tmp, cfg = env
+    run(cfg, "plan")
+    engine, session = _db(cfg)
+    try:
+        session.add(ConsolidationPlan(status="building", target="T", summary="{}"))
+        session.commit()
+    finally:
+        session.close()
+        engine.dispose()
+    r = run(cfg, "status")
+    assert r.exit_code == 0 and "Plan 1:" in r.output and "Plan 2" not in r.output
+
+
+def test_cli_status_only_building_falls_back(env):
+    tmp, cfg = env
+    engine, session = _db(cfg)
+    try:
+        session.add(ConsolidationPlan(status="building", target="T", summary="{}"))
+        session.commit()
+    finally:
+        session.close()
+        engine.dispose()
+    r = run(cfg, "status")
+    assert r.exit_code == 0 and "Plan 1: building" in r.output
+
+
+def test_cli_copy_exit_4_when_root_unavailable(env):
+    tmp, cfg = env
+    run(cfg, "plan")
+    run(cfg, "approve", "1", "--yes")
+    shutil.rmtree(tmp / "fdm")
+    r = run(cfg, "copy", "1")
+    assert r.exit_code == 4, r.output
+    assert "roots unavailable" in r.output
+
+
+def test_cli_copy_exit_4_when_target_lost(env, monkeypatch):
+    from haversack.consolidate import copier
+
+    tmp, cfg = env
+    run(cfg, "plan")
+    run(cfg, "approve", "1", "--yes")
+
+    def lose(*a, **kw):
+        (tmp / "target").rename(tmp / "gone")
+        raise OSError(5, "gone")
+
+    monkeypatch.setattr(copier, "copy_file", lose)
+    r = run(cfg, "copy", "1")
+    assert r.exit_code == 4, r.output
+    assert "stopped early" in r.output
+
+
+def test_cli_copy_conflict_is_exit_0_with_warning(env):
+    tmp, cfg = env
+    run(cfg, "plan")
+    run(cfg, "approve", "1", "--yes")
+    (tmp / "target" / "S-3D Printing").mkdir()
+    (tmp / "target" / "S-3D Printing" / "a.stl").write_bytes(b"different")
+    r = run(cfg, "copy", "1")
+    assert r.exit_code == 0, r.output
+    assert "WARNING" in r.output and "conflict" in r.output
+
+
+def test_cli_copy_help_documents_exit_codes(env):
+    tmp, cfg = env
+    r = runner.invoke(app, ["consolidate", "copy", "--help"])
+    assert "4" in r.output and "stopped early" in r.output
+
+
+def test_progress_shows_gb_and_rate(monkeypatch, capsys):
+    from haversack import cli
+    from haversack.consolidate.copier import CopyStats
+
+    monkeypatch.setattr(cli, "PROGRESS_SECONDS", 0.0)
+    cli._progress("items")(CopyStats(bytes=3 * 1024**3), 1, 2)
+    out = capsys.readouterr().out
+    assert "1/2" in out and "3.00 GB" in out and "GB/s" in out

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from haversack.config import load_config
+from haversack.config import RootConfig, load_config
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "haversack.example.toml"
 
@@ -191,3 +191,18 @@ def test_consolidate_dest_must_be_single_segment(tmp_path, dest):
 def test_example_config_consolidate_block():
     cfg = load_config(EXAMPLE)
     assert [s.dest for s in cfg.consolidate.sources] == ["S-3D Printing", "OneDrive 3D Prints", "Downloads"]
+
+
+@pytest.mark.parametrize("dest", ["name.", "dir ", "a<b", "a>b", "a|b", "a?b", "a*b", "a:b"])
+def test_consolidate_dest_illegal_names_rejected(tmp_path, dest):
+    body = _consolidate_toml(tmp_path, sources=[("fdm", dest, '["mesh"]', "")])
+    with pytest.raises(ValueError, match="dest"):
+        load_config(_write(tmp_path, body))
+
+
+def test_consolidate_dest_double_quote_rejected(tmp_path):
+    from haversack.config import _parse_consolidate
+
+    raw = {"target": str(tmp_path), "sources": [{"root": "fdm", "dest": 'a"b', "kinds": ["mesh"]}]}
+    with pytest.raises(ValueError, match="dest"):
+        _parse_consolidate(raw, str(tmp_path), [RootConfig(name="fdm", path=tmp_path / "fdm", kind="library")])

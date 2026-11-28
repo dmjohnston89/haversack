@@ -2,7 +2,7 @@ import os
 import sys
 
 import pytest
-from conftest import make_tree
+from conftest import make_dir_link, make_raw_file, make_tree
 from sqlalchemy import select
 
 from haversack.config import Config, ConsolidateConfig, ConsolidateSource, RootConfig
@@ -465,3 +465,91 @@ def test_keyboard_interrupt_propagates_and_keeps_earlier_results(env, monkeypatc
     assert {r: i.status for r, i in _items(session, pid).items()} == {"a.stl": "copied", "b.stl": "planned"}
     assert not _dest(tmp, "b.stl").exists()
     assert not list((tmp / "target").rglob("*.haversack-partial"))
+
+
+def test_copy_refuses_changed_target(env):
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 100})
+    (tmp / "other").mkdir()
+    cfg.consolidate.target = tmp / "other"
+    with pytest.raises(TargetError):
+        copy_plan(session, cfg, pid)
+    assert not any((tmp / "other").iterdir()) and not any((tmp / "target").iterdir())
+
+
+def test_copy_refuses_changed_root(env):
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 100})
+    make_tree(tmp / "fdm2", {"a.stl": 100})
+    cfg.roots[0].path = tmp / "fdm2"
+    with pytest.raises(TargetError):
+        copy_plan(session, cfg, pid)
+    assert not any((tmp / "target").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="case-insensitive paths")
+def test_copy_accepts_case_change_of_paths(env):
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 100})
+    cfg.consolidate.target = type(tmp)(str(cfg.consolidate.target).upper())
+    assert copy_plan(session, cfg, pid).copied == 1
+
+
+def test_copy_stats_stopped_on_target_loss(env, monkeypatch):
+    from haversack.consolidate import copier
+
+    cfg, session, tmp = env
+    pid = _plan(env, {"a.stl": 100, "b.stl": 100})
+
+    def lose(*a, **kw):
+        (tmp / "target").rename(tmp / "gone")
+        raise OSError(5, "gone")
+
+    monkeypatch.setattr(copier, "copy_file", lose)
+    stats = copy_plan(session, cfg, pid)
+    assert stats.stopped == "target lost" and stats.failed == 1
+
+
+def test_copy_refuses_link_inside_target(env):
+    cfg, session, tmp = env
+    pid = _plan(env, {"sub/a.stl": 100})
+    (tmp / "outside").mkdir()
+    make_dir_link(tmp / "target" / "S-3D Printing", tmp / "outside")
+    with pytest.raises(TargetError):
+        copy_plan(session, cfg, pid)
+    assert list((tmp / "outside").rglob("*")) == []
+
+
+def test_copy_file_refuses_link_below_target(env):
+    cfg, session, tmp = env
+    make_tree(tmp / "fdm", {"a.stl": 10})
+    (tmp / "outside").mkdir()
+    (tmp / "target" / "d").mkdir()
+    make_dir_link(tmp / "target" / "d" / "lnk", tmp / "outside")
+    with pytest.raises(TargetError):
+        copy_file(tmp / "fdm" / "a.stl", tmp / "target", "d/lnk/new/a.stl")
+    assert list((tmp / "outside").rglob("*")) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows name rules")
+def test_trailing_dot_and_space_names_copy_identically(env):
+    from haversack.consolidate.verifier import verify_plan
+
+    cfg, session, tmp = env
+    make_raw_file(tmp / "fdm" / "dir " / "a.stl", b"one")
+    make_raw_file(tmp / "fdm" / "dir." / "b.stl", b"two")
+    pid = build_plan(session, cfg)
+    session.get(ConsolidationPlan, pid).status = "approved"
+    session.commit()
+    stats = copy_plan(session, cfg, pid)
+    assert stats.copied == 2 and stats.failed == 0, stats
+    assert sorted(os.listdir(str(tmp / "target" / "S-3D Printing"))) == ["dir ", "dir."]
+    assert verify_plan(session, cfg, pid).verified == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows name rules")
+def test_copy_file_trailing_dot_file_name(env):
+    cfg, session, tmp = env
+    make_raw_file(tmp / "fdm" / "name.", b"data")
+    digest, created = copy_file(tmp / "fdm" / "name.", tmp / "target", "S-3D Printing/name.")
+    assert created and os.listdir(str(tmp / "target" / "S-3D Printing")) == ["name."]

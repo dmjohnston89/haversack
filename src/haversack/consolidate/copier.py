@@ -16,6 +16,7 @@ from haversack.config import Config
 from haversack.consolidate.writer import (
     ConflictError,
     SourceChangedError,
+    check_plan_paths,
     check_target,
     copy_file,
     remove_stale_partial,
@@ -37,6 +38,7 @@ class CopyStats:
     failed: int = 0
     bytes: int = 0
     roots_unavailable: list[str] = field(default_factory=list)  # items of these stay retryable (failed)
+    stopped: str | None = None  # 'target lost' or 'disk full' when the run ended early
 
 
 def copy_plan(
@@ -58,6 +60,7 @@ def copy_plan(
     if plan.status != "approved":
         raise PermissionError(f"plan {plan_id} is {plan.status!r}; only an approved plan can be copied")
     target = check_target(config)
+    check_plan_paths(plan, config)
     roots = {r.name: r.path for r in config.roots}
     rows = session.execute(
         select(
@@ -124,9 +127,12 @@ def copy_plan(
                         except (OSError, ValueError) as exc:
                             values.update(status="failed", error=str(exc))
                             stats.failed += 1
-                            stop = isinstance(exc, OSError) and (
-                                exc.errno == errno.ENOSPC or not os.path.isdir(fs_path(target))
-                            )
+                            if isinstance(exc, OSError):
+                                if exc.errno == errno.ENOSPC:
+                                    stats.stopped = "disk full"
+                                elif not os.path.isdir(fs_path(target)):
+                                    stats.stopped = "target lost"
+                            stop = stats.stopped is not None
                         else:
                             values.update(status="copied", src_hash=digest, copied_at=datetime.now(timezone.utc))
                             if created:

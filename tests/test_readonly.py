@@ -317,3 +317,28 @@ def test_list_files_lists_everything_and_skips_links(tmp_path):
     assert top == {"top.bin"}
     missing = []
     assert list(list_files(tmp_path, "nope", lambda r, e: missing.append(r))) == [] and missing == ["nope"]
+
+
+def test_is_os_junk_file():
+    from haversack.sources.readonly import is_os_junk_file
+
+    for rel in ["Thumbs.db", "a/.DS_Store", "a/desktop.ini", "a/._x.stl", "__MACOSX/x", "a/__macosx/b/c.stl"]:
+        assert is_os_junk_file(rel), rel
+    for rel in ["#recycle/x.stl", "a/#RECYCLE/x.stl", "a/@eaDir/x.stl", ".manyfold/x.stl", "a/b.stl", "a/#recycle"]:
+        assert not is_os_junk_file(rel), rel
+
+
+def test_list_files_reports_links(tmp_path):
+    from conftest import make_dir_link
+    from haversack.sources.readonly import list_files
+
+    (tmp_path / "d" / "sub").mkdir(parents=True)
+    (tmp_path / "d" / "a.stl").write_bytes(b"1")
+    (tmp_path / "elsewhere").mkdir()
+    make_dir_link(tmp_path / "d" / "sub" / "lnk", tmp_path / "elsewhere")
+    links: list[str] = []
+    got = {r for r, _, _ in list_files(tmp_path, "d", lambda r, e: None, on_link=links.append)}
+    assert got == {"d/a.stl"} and links == ["d/sub/lnk"]
+    links.clear()
+    list(list_files(tmp_path, "d", lambda r, e: None, recursive=False, on_link=links.append))
+    assert links == []

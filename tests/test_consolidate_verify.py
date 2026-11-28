@@ -4,7 +4,7 @@ import os
 import zipfile
 
 import pytest
-from conftest import make_tree
+from conftest import make_dir_link, make_tree
 from sqlalchemy import select
 
 from haversack.config import Config, ConsolidateConfig, ConsolidateSource, RootConfig
@@ -229,8 +229,8 @@ def test_walk_error_blocks_folder(env, monkeypatch):
     verify_plan(session, cfg, pid)
     real = verifier.list_files
 
-    def flaky(base, rel_dir, on_error, recursive=True):
-        yield from real(base, rel_dir, on_error, recursive)
+    def flaky(base, rel_dir, on_error, recursive=True, on_link=None):
+        yield from real(base, rel_dir, on_error, recursive, on_link)
         if rel_dir == "dir":
             on_error("dir/locked", PermissionError("denied"))
 
@@ -275,3 +275,96 @@ def test_plan_status_line_and_missing_src_hash(env):
     verify_plan(session, cfg, pid)
     assert _items(session, pid)["a.stl"].error == "no source hash recorded"
     assert "Plan status: approved" in _report(env, pid)
+
+
+@pytest.mark.parametrize("seg", ["#recycle", "#RECYCLE", "@eaDir", ".manyfold"])
+def test_real_files_under_junk_folders_block_safe(env, seg):
+    cfg, session, _ = env
+    pid = _copied(env, {"Behir/a.stl": 100, f"Behir/{seg}/irreplaceable.stl": 50, "ok/b.stl": 10})
+    verify_plan(session, cfg, pid)
+    text = _report(env, pid)
+    assert "Behir: NOT safe" in text and "ok: safe to remove from PC" in text
+    assert "Whole source safe" not in text
+
+
+def test_os_junk_files_still_ignored(env):
+    cfg, session, _ = env
+    pid = _copied(env, {"Behir/a.stl": 100, "Behir/Thumbs.db": 5, "Behir/__MACOSX/x": 5, "Behir/._a.stl": 5})
+    verify_plan(session, cfg, pid)
+    text = _report(env, pid)
+    assert "Behir: safe to remove from PC" in text and "Whole source safe" in text
+
+
+def test_symlink_in_group_blocks_safe(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"Behir/a.stl": 100, "ok/b.stl": 10})
+    (tmp / "elsewhere").mkdir()
+    (tmp / "elsewhere" / "secret.stl").write_bytes(b"s")
+    make_dir_link(tmp / "fdm" / "Behir" / "lnk", tmp / "elsewhere")
+    verify_plan(session, cfg, pid)
+    text = _report(env, pid)
+    assert "Behir: NOT safe" in text and "ok: safe to remove from PC" in text
+    assert "Whole source safe" not in text
+
+
+def test_target_lost_mid_verify_stops_and_resumes(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"a.stl": 100, "b.stl": 100, "c.stl": 100})
+    away = tmp / "target_away"
+
+    def cb(stats, n, total):
+        if n == 1:
+            (tmp / "target").rename(away)
+
+    stats = verify_plan(session, cfg, pid, on_progress=cb)
+    assert stats.stopped_target_lost and stats.verified == 1 and stats.verify_failed == 0
+    got = sorted(i.status for i in _items(session, pid).values())
+    assert got == ["copied", "copied", "verified"]
+    away.rename(tmp / "target")
+    stats = verify_plan(session, cfg, pid)
+    assert not stats.stopped_target_lost and stats.verified == 2
+    assert {i.status for i in _items(session, pid).values()} == {"verified"}
+
+
+def test_verify_failed_is_retried(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"a.stl": 100})
+    dst = tmp / "target" / "S-3D Printing" / "a.stl"
+    good = dst.read_bytes()
+    dst.write_bytes(b"bad")
+    assert verify_plan(session, cfg, pid).verify_failed == 1
+    dst.write_bytes(good)
+    stats = verify_plan(session, cfg, pid)
+    assert stats.verified == 1 and _items(session, pid)["a.stl"].status == "verified"
+
+
+def test_verify_refuses_changed_target(env):
+    cfg, session, tmp = env
+    pid = _copied(env, {"a.stl": 100})
+    (tmp / "other").mkdir()
+    cfg.consolidate.target = tmp / "other"
+    with pytest.raises(TargetError):
+        verify_plan(session, cfg, pid)
+    assert _items(session, pid)["a.stl"].status == "copied"
+
+
+@pytest.mark.parametrize(
+    "status, needle",
+    [
+        ("verify_failed", "delete it yourself, then re-plan"),
+        ("source_changed", "re-plan to pick these up"),
+        ("source_missing", "re-plan to pick these up"),
+        ("conflict", "resolve it by hand"),
+    ],
+)
+def test_report_recovery_guidance(env, status, needle):
+    cfg, session, tmp = env
+    pid = _copied(env, {"a.stl": 100})
+    it = _items(session, pid)["a.stl"]
+    it.status = status
+    it.error = "hash mismatch" if status == "verify_failed" else "x"
+    session.commit()
+    text = _report(env, pid)
+    assert needle in text
+    if status == "verify_failed":
+        assert "the copy at" in text and "is bad" in text

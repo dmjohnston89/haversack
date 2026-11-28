@@ -116,6 +116,11 @@ def _parse_consolidate(raw: dict, base: str, roots: list[RootConfig]) -> Consoli
         dest = item.get("dest")
         if not isinstance(dest, str) or not dest or dest in (".", "..") or "/" in dest or "\\" in dest:
             raise ValueError(f"consolidate source {root!r}: dest {dest!r} must be a single folder name")
+        if dest.endswith((".", " ")) or any(c in dest for c in '<>:"|?*'):
+            raise ValueError(
+                f"consolidate source {root!r}: dest {dest!r} must not end with a dot or space "
+                "or contain any of < > : \" | ? *"
+            )
         if dest.casefold() in seen_dests:
             raise ValueError(f"consolidate source {root!r}: duplicate dest {dest!r}")
         seen_dests.add(dest.casefold())
