@@ -203,6 +203,17 @@ Each step records the rule ids that fired, so the UI can show why a file is wher
    - part: from filename tokens like `Body`, `Torso`, `Base`, `Head`, `Arm_L`.
 
    The token lists are Rules, seeded from the scan statistics and extended by corrections.
+
+   **How often markers appear** (November scan, NAS + S:, 45,279 mesh/project files, leftover areas excluded):
+   - 26% say supported, 3% say unsupported, and 13% are `.lys`/`.chitubox` projects;
+   - **56% carry no support marker**, spread over about 3,900 folders;
+   - only 15% name a scale.
+
+   Two more inference steps therefore run for unmarked files, in this order:
+   - **Sibling pairing rule** (high confidence). If an unmarked mesh has a twin in the same model, meaning the same normalized stem after removing support, format and version tokens and prefixes like `STL_`/`LYS_`, and that twin is marked supported, the unmarked one is **unsupported**. The mirror case applies too: twin marked unsupported → unmarked is supported, at medium confidence. Example: `Supported\STL_Behir_Body_v02_Supported.stl` + `Unsupported\Behir_Body_v02.stl` (or an unmarked `Behir_Body_v02.stl`).
+   - **Geometry support detection** (medium confidence, background, optional per config). This runs only on meshes whose support state is still unknown after names and pairing. It uses heuristics on the loaded (decimated) mesh: a large thin, flat-bottomed raft at minimum Z; many small, thin, near-vertical connected components or struts below the main body; a high share of the triangle count in that lower region. It produces a suggestion with its own rule id. It never overrides a name or pairing result. Accuracy is **unknown**: milestone 3 measures it against files whose support state is known from names, and it ships enabled only if precision is good (target ≥ 90%). Thresholds are the builder's call.
+   - Anything still undecided stays **`support: unknown`**, shown as such and filterable. FDM-only models skip support detection.
+   - **Scale is never guessed from geometry.** Unstated scale stays null ("scale not stated"), because a 75mm hero and a 32mm ogre can be the same height.
 4. **Model boundary:** the model is the nearest ancestor segment classified `name`, after removing noise and variant segments. If there is none, use the filename stem with variant, part and version tokens (`v02`) removed. Files that reduce to the same model name under the same release/creator prefix join one candidate. This is how `Behir\Supported\STL_Behir_Body_v02_Supported.stl` and `Behir\Unsupported\Behir_Body_v02.stl` become one model with two variants.
 5. **Path rules** (stored in the DB, keyed by path prefix and cascading to descendants) override the defaults. For example: "under `Bestiarum*/` the creator is Bestiarum Miniatures; depth +1 is the release; depth +2 is the model". "Treat `Heroes/` as a bucket." These are created from inbox actions ("apply to everything under this folder").
 6. **Files in leftover areas** attach to the existing model of their hash. They never seed a new candidate if a copy exists in a non-leftover area.
@@ -276,7 +287,7 @@ Each step records the rule ids that fired, so the UI can show why a file is wher
 
 1. **Spec + plan** (this document, then an implementation plan).
 2. **Scanner + DB + duplicate report.** Index the NAS library and, read-only from the PC, `S:\3D Printing`, OneDrive and Downloads. Report file and hash counts, scan and hash time, duplicate groups and wasted GB, and compare against the November scan (`inventory.csv`, `dups.json`). Include a browsable duplicate report in the React UI. Prove the read-only test passes.
-3. **Consolidation, then deploy to the NAS, then an import inbox on the Downloads set.** Plan → owner approval → copy → verify report. First NAS deployment via Portainer. Grouping and suggestions on the ~320 Downloads model files. Show example groupings with explanations, and measure accept/fix rates.
+3. **Consolidation, then deploy to the NAS, then an import inbox on the Downloads set.** Plan → owner approval → copy → verify report. First NAS deployment via Portainer. Grouping and suggestions on the ~320 Downloads model files. Show example groupings with explanations, and measure accept/fix rates. Also measure the sibling-pairing and geometry support detectors against NAS files with known support state (precision/recall), and decide whether geometry detection ships enabled.
 4. **Curated folder import.** Seed categories, creator aliases and purchased flags from the curated tree. Report the category tree, alias counts, and how many curated files map to NAS copies.
 5. **Full NAS import in batches** through the inbox. Track how many Bestiarum and Loot Studios folders collapse to one creator, and how many candidates were accepted per batch and with what confidence.
 6. **Browse/search UI, thumbnails, viewer, download.** Demonstrate the real questions (hobgoblin, elder brain, Behir; presupported AND 32mm) and the thumbnail throughput on the NAS.
