@@ -81,9 +81,13 @@ def jobs(session: SessionDep, status: str | None = None) -> list[Job]:
     return list(session.scalars(stmt))
 
 
+def _min_dup_size(request: Request) -> int:
+    return request.app.state.config.min_dup_size
+
+
 @router.get("/dupes/summary", response_model=schemas.DupSummaryOut)
-def dupes_summary(session: SessionDep) -> schemas.DupSummaryOut:
-    s = report.summary(session)
+def dupes_summary(request: Request, session: SessionDep) -> schemas.DupSummaryOut:
+    s = report.summary(session, min_dup_size=_min_dup_size(request))
     return schemas.DupSummaryOut(
         groups=s.groups,
         files=s.files,
@@ -99,6 +103,7 @@ def dupes_summary(session: SessionDep) -> schemas.DupSummaryOut:
 
 @router.get("/dupes/groups", response_model=schemas.DupGroupPage)
 def dupes_groups(
+    request: Request,
     session: SessionDep,
     root: str | None = None,
     pair_a: str | None = None,
@@ -120,21 +125,21 @@ def dupes_groups(
         sort=sort,
         offset=offset,
         limit=limit,
+        min_dup_size=_min_dup_size(request),
     )
     return schemas.DupGroupPage(total=total, items=[schemas.DupGroupOut.model_validate(g) for g in groups])
 
 
 @router.get("/dupes/folder-pairs", response_model=list[schemas.FolderPairOut])
-def dupes_folder_pairs(session: SessionDep, limit: Annotated[int, Query(ge=1, le=500)] = 50):
-    return [
-        schemas.FolderPairOut(a=a, b=b, groups=g, wasted_bytes=w) for a, b, g, w in report.folder_pairs(session, limit)
-    ]
+def dupes_folder_pairs(request: Request, session: SessionDep, limit: Annotated[int, Query(ge=1, le=500)] = 50):
+    pairs = report.folder_pairs(session, limit, min_dup_size=_min_dup_size(request))
+    return [schemas.FolderPairOut(a=a, b=b, groups=g, wasted_bytes=w) for a, b, g, w in pairs]
 
 
 @router.get("/dupes/export.csv")
-def dupes_export(session: SessionDep) -> Response:
+def dupes_export(request: Request, session: SessionDep) -> Response:
     buf = io.StringIO()
-    report.export_csv(session, buf)
+    report.export_csv(session, buf, min_dup_size=_min_dup_size(request))
     return Response(
         buf.getvalue(),
         media_type="text/csv",

@@ -1,11 +1,18 @@
 import io
+from functools import partial
 
 import pytest
 
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
 from haversack.db.models import File, Location, SourceRoot
-from haversack.dupes.report import duplicate_groups, export_csv, folder_pairs, summary
+from haversack.dupes import report
+
+# These tests use tiny sizes; the min_dup_size floor has its own tests below.
+duplicate_groups = partial(report.duplicate_groups, min_dup_size=0)
+export_csv = partial(report.export_csv, min_dup_size=0)
+folder_pairs = partial(report.folder_pairs, min_dup_size=0)
+summary = partial(report.summary, min_dup_size=0)
 
 
 @pytest.fixture
@@ -155,3 +162,44 @@ def test_export_csv_roundtrip(b, session):
     lines = out.getvalue().splitlines()
     assert lines[0] == "hash,size,ext,root,rel_path,is_primary,is_leftover"
     assert len(lines) == 7
+
+
+def test_tiny_files_never_group_by_default(b, session):
+    lic = b.file(1024, kind="doc")
+    for i in range(300):
+        b.loc("nas", f"pack{i}/license.txt", lic, size=1024)
+    for i in range(2):
+        b.loc("nas", f"u{i}/readme.txt", None, size=1024, quick_fp="q")
+    big = b.file(4096)
+    b.loc("nas", "a/big.stl", big, size=4096)
+    b.loc("fdm", "b/big.stl", big, size=4096)
+    total, groups = report.duplicate_groups(session)
+    assert total == 1 and groups[0].file_id == big.id
+    s = report.summary(session)
+    assert (s.groups, s.wasted_bytes, s.unhashed_candidates) == (1, 4096, 0)
+    assert report.folder_pairs(session) == [("fdm:b", "nas:a", 1, 4096)]
+    out = io.StringIO()
+    assert report.export_csv(session, out) == 2
+
+
+def test_disabled_root_not_counted(b, session):
+    f = b.file()
+    b.loc("nas", "a.stl", f)
+    b.loc("nas", "b.stl", f)
+    b.loc("old", "a.stl", f)
+    g = b.file()
+    b.loc("nas", "c.stl", g)
+    b.loc("old", "c.stl", g)
+    b.loc("old", "u1", None, size=9, quick_fp="q")
+    b.loc("old", "u2", None, size=9, quick_fp="q")
+    b.root("old").enabled = False
+    session.flush()
+    total, (grp,) = duplicate_groups(session)
+    assert total == 1 and grp.file_id == f.id
+    assert {lo.root for lo in grp.locations} == {"nas"}
+    s = summary(session)
+    assert (s.groups, s.files, s.wasted_bytes, s.unhashed_candidates) == (1, 2, 10, 0)
+    assert s.by_root_combo == {"nas": (1, 10)}
+    assert folder_pairs(session) == []  # both live copies sit in the same folder
+    out = io.StringIO()
+    assert export_csv(session, out) == 2

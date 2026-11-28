@@ -68,12 +68,31 @@ def test_root_comparison_counts(env):
 
 
 def test_dup_confirmed_and_new(env):
-    cfg, session = env({"d1/m.stl": b"m" * 40, "d2/m.stl": b"m" * 40, "x/n.stl": b"n" * 25, "y/n.stl": b"n" * 25})
+    big = b"B" * 51200
+    cfg, session = env({
+        "d1/m.stl": b"m" * 40, "d2/m.stl": b"m" * 40,
+        "x/n.stl": b"n" * 25, "y/n.stl": b"n" * 25,
+        "p/big.stl": big, "q/big.stl": big, "r/big.stl": big,
+    })
     _write_ref(cfg, [], [{"size": 40, "ext": "stl", "paths": ["nas|d1\\m.stl", "nas|d2\\m.stl"]}])
     _, d = compare_reference(session, cfg)
     assert (d.reference_groups, d.confirmed, d.split, d.unhashed, d.unmatched) == (1, 1, 0, 0, 0)
-    assert d.new_groups == 1 and d.new_wasted_bytes == 25
-    assert d.new_group_samples == ["x/n.stl"]
+    assert d.new_groups == 1 and d.new_wasted_bytes == 2 * 51200  # the reference covered >= 50 KB only
+    assert d.new_groups_small == 1 and d.new_wasted_bytes_small == 25
+    assert d.new_group_samples == ["nas:p/big.stl"]
+
+
+def test_disabled_root_ignored(env):
+    from haversack.db.models import SourceRoot
+
+    big = b"D" * 60000
+    cfg, session = env({"a/big.stl": big, "b/big.stl": big})
+    _write_ref(cfg, [("nas", "a/big.stl", 60000, "stl")])
+    session.query(SourceRoot).update({"enabled": False})
+    session.commit()
+    (r,), d = compare_reference(session, cfg)
+    assert (r.indexed_files, r.matched, r.only_reference) == (0, 0, 1)
+    assert d.new_groups == 0 and d.new_groups_small == 0
 
 
 def test_dup_split_when_content_differs(env):
@@ -81,7 +100,7 @@ def test_dup_split_when_content_differs(env):
     _write_ref(cfg, [], [{"size": 50, "ext": "stl", "paths": ["nas|a\\p.stl", "nas|b\\p.stl"]}])
     _, d = compare_reference(session, cfg)
     assert (d.split, d.confirmed, d.unhashed, d.new_groups) == (1, 0, 0, 0)
-    assert d.split_samples == ["a/p.stl"]
+    assert d.split_samples == ["nas:a/p.stl"]
 
 
 def test_dup_unhashed_and_unmatched(env):

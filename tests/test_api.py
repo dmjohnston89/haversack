@@ -125,3 +125,11 @@ def test_spa_fallback(tmp_path, monkeypatch):
         assert c.get("/assets/app.js").text == "console.log(1)"
         assert c.get("/api/nope").status_code == 404
         assert c.get("/api/nope").json()["detail"]
+
+
+def test_report_uses_config_min_dup_size(client):
+    client.app.state.config.min_dup_size = len(DUP) + 1
+    assert client.get("/api/dupes/summary").json()["groups"] == 0
+    assert client.get("/api/dupes/groups").json()["total"] == 0
+    assert client.get("/api/dupes/folder-pairs").json() == []
+    assert len(client.get("/api/dupes/export.csv").text.splitlines()) == 1

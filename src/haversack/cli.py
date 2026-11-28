@@ -183,9 +183,10 @@ def reference_compare(
         typer.echo(f"not configured: {', '.join(skipped)}")
     typer.echo("")
     typer.echo(_table(
-        ["reference_groups", "confirmed", "split", "unhashed", "unmatched", "new_groups", "new_wasted_bytes"],
+        ["reference_groups", "confirmed", "split", "unhashed", "unmatched", "new_groups", "new_wasted_bytes",
+         "new_groups_<50KB", "new_wasted_<50KB"],
         [[dups.reference_groups, dups.confirmed, dups.split, dups.unhashed, dups.unmatched,
-          dups.new_groups, dups.new_wasted_bytes]],
+          dups.new_groups, dups.new_wasted_bytes, dups.new_groups_small, dups.new_wasted_bytes_small]],
     ))
     if samples > 0:
         sections = [(f"only_reference [{r.root}]", r.only_reference_samples) for r in roots]

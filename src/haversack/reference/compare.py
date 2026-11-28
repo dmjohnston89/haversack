@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from haversack.config import Config, RootConfig
@@ -21,6 +21,7 @@ from haversack.sources.readonly import is_junk, matches_any
 INVENTORY = "inventory.csv"
 DUPS = "dups.json"
 MAX_SAMPLES = 20
+REFERENCE_MIN_SIZE = 51200  # the November scan never grouped files smaller than 50 KB
 
 
 @dataclass
@@ -42,9 +43,11 @@ class DupComparison:
     confirmed: int
     split: int
     unhashed: int
-    new_groups: int
+    new_groups: int  # groups of files >= REFERENCE_MIN_SIZE the reference does not know
     new_wasted_bytes: int
     unmatched: int = 0  # reference groups with fewer than 2 paths mapped to indexed files
+    new_groups_small: int = 0  # new groups below REFERENCE_MIN_SIZE, which the reference never covered
+    new_wasted_bytes_small: int = 0
     split_samples: list[str] = field(default_factory=list, compare=False)
     new_group_samples: list[str] = field(default_factory=list, compare=False)
 
@@ -102,6 +105,10 @@ def _comparable(root: RootConfig, rel: str, ext: str) -> bool:
     return not (root.include and not matches_any(rel, root.include))
 
 
+def _live_root_join():
+    return and_(SourceRoot.id == Location.root_id, SourceRoot.enabled.is_(True))
+
+
 def _compare_roots(session: Session, config: Config, inventory: Path, max_samples: int) -> list[RootComparison]:
     cfg_roots = {r.name: r for r in config.roots}
     ref: dict[str, set[tuple[str, int]]] = {}
@@ -122,7 +129,7 @@ def _compare_roots(session: Session, config: Config, inventory: Path, max_sample
             (rel, size)
             for rel, size in session.execute(
                 select(Location.rel_path, Location.size)
-                .join(SourceRoot, SourceRoot.id == Location.root_id)
+                .join(SourceRoot, _live_root_join())
                 .where(SourceRoot.name == root, Location.missing.is_(False), Location.member_path.is_(None))
             )
         }
@@ -146,12 +153,12 @@ def _compare_dups(session: Session, config: Config, max_samples: int) -> DupComp
     dups_path = reference_dir(config) / DUPS
     groups = json.loads(dups_path.read_text(encoding="utf-8")) if dups_path.is_file() else []
 
-    # (root name, rel) -> (location id, file_id) for non-missing walk rows.
+    # (root name, rel) -> (location id, file_id) for non-missing walk rows on enabled roots.
     loc_map = {
         (root, rel): (lid, fid)
         for root, rel, lid, fid in session.execute(
             select(SourceRoot.name, Location.rel_path, Location.id, Location.file_id)
-            .join(SourceRoot, SourceRoot.id == Location.root_id)
+            .join(SourceRoot, _live_root_join())
             .where(Location.missing.is_(False), Location.member_path.is_(None))
         )
     }
@@ -174,32 +181,47 @@ def _compare_dups(session: Session, config: Config, max_samples: int) -> DupComp
         if len(fids) >= 2:
             split += 1
             if len(split_samples) < max_samples:
-                split_samples.append(g["paths"][0].partition("|")[2].replace("\\", "/"))
+                root, _, rel = g["paths"][0].partition("|")
+                split_samples.append(f"{root}:" + rel.replace("\\", "/"))
         elif len(fids) == 1 and all(fid is not None for _, fid in mapped):
             confirmed += 1
         else:
             unhashed += 1
 
-    new_groups = 0
-    new_wasted = 0
-    new_samples: list[str] = []
-    dup_files = session.execute(
-        select(Location.file_id, File.size, func.count())
-        .join(File, File.id == Location.file_id)
-        .where(Location.missing.is_(False))
-        .group_by(Location.file_id, File.size)
+    # Every live Location of every indexed duplicate group, in one query.
+    dup_files = (
+        select(Location.file_id)
+        .join(SourceRoot, _live_root_join())
+        .where(Location.missing.is_(False), Location.file_id.is_not(None))
+        .group_by(Location.file_id)
         .having(func.count() >= 2)
-    ).all()
-    for file_id, size, count in dup_files:
-        lids = session.execute(
-            select(Location.id, Location.rel_path).where(Location.file_id == file_id, Location.missing.is_(False))
-        ).all()
-        if any(lid in referenced for lid, _ in lids):
+        .subquery()
+    )
+    by_file: dict[int, tuple[int, list[tuple[int, str]]]] = {}
+    for fid, size, lid, root, rel in session.execute(
+        select(Location.file_id, File.size, Location.id, SourceRoot.name, Location.rel_path)
+        .join(dup_files, dup_files.c.file_id == Location.file_id)
+        .join(File, File.id == Location.file_id)
+        .join(SourceRoot, _live_root_join())
+        .where(Location.missing.is_(False))
+        .order_by(Location.file_id)
+    ):
+        by_file.setdefault(fid, (size, []))[1].append((lid, f"{root}:{rel}"))
+
+    new_groups = new_wasted = small_groups = small_wasted = 0
+    new_samples: list[str] = []
+    for size, locs in by_file.values():
+        if any(lid in referenced for lid, _ in locs):
+            continue
+        wasted = size * (len(locs) - 1)
+        if size < REFERENCE_MIN_SIZE:
+            small_groups += 1
+            small_wasted += wasted
             continue
         new_groups += 1
-        new_wasted += size * (count - 1)
+        new_wasted += wasted
         if len(new_samples) < max_samples:
-            new_samples.append(min(rel for _, rel in lids))
+            new_samples.append(min(name for _, name in locs))
 
     return DupComparison(
         reference_groups=len(groups),
@@ -208,6 +230,8 @@ def _compare_dups(session: Session, config: Config, max_samples: int) -> DupComp
         unhashed=unhashed,
         new_groups=new_groups,
         new_wasted_bytes=new_wasted,
+        new_groups_small=small_groups,
+        new_wasted_bytes_small=small_wasted,
         unmatched=unmatched,
         split_samples=split_samples,
         new_group_samples=new_samples,
