@@ -38,7 +38,7 @@ class Entry:
     ext: str
 
 
-def _fs(path: str | Path) -> str:
+def fs_path(path: str | Path) -> str:
     """Filesystem path string, with the extended-length prefix on Windows when it is long."""
     s = str(path)
     if sys.platform == "win32" and len(s) >= _LONG_PATH and not s.startswith(_EXT_PREFIX):
@@ -49,9 +49,12 @@ def _fs(path: str | Path) -> str:
     return s
 
 
+_fs = fs_path  # backwards-compatible alias
+
+
 def open_ro(path: Path) -> BinaryIO:
     """Open a source file for binary reading. The only file-open used by scan/hash code."""
-    return open(_fs(Path(path).absolute()), "rb")
+    return open(fs_path(Path(path).absolute()), "rb")
 
 
 def is_junk(rel_path: str) -> bool:
@@ -95,14 +98,14 @@ def iter_entries(root: RootConfig, on_error: Callable[[str, Exception], None]) -
     try:
         if not base.is_dir():
             raise RootUnavailable(root.name)
-        os.scandir(_fs(base)).close()
+        os.scandir(fs_path(base)).close()
     except OSError as exc:
         raise RootUnavailable(root.name) from exc
 
     def walk(rel_dir: str) -> Iterator[Entry]:
         abs_dir = base / rel_dir if rel_dir else base
         try:
-            it = os.scandir(_fs(abs_dir))
+            it = os.scandir(fs_path(abs_dir))
         except OSError as exc:
             if not rel_dir:
                 raise RootUnavailable(root.name) from exc

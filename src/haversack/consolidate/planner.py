@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from haversack.config import Config, ConsolidateSource
 from haversack.db.models import ConsolidationItem, ConsolidationPlan
 from haversack.kinds import kind_for_ext
-from haversack.sources.readonly import Entry, iter_entries, open_ro
+from haversack.sources.readonly import Entry, fs_path, iter_entries, open_ro
 
 BATCH = 1000
 MODEL_KINDS = frozenset({"mesh", "slicer_project", "sliced"})
@@ -85,7 +85,7 @@ def _plan_source(session: Session, config: Config, plan_id: int, src: Consolidat
             stat = summary.by_kind.setdefault(kind, {"files": 0, "bytes": 0})
             stat["files"] += 1
             stat["bytes"] += entry.size
-            if os.path.exists(target / dest_rel):
+            if os.path.exists(fs_path(target / dest_rel)):
                 summary.dest_exists += 1
         elif status == "excluded":
             summary.excluded += 1
@@ -111,7 +111,7 @@ def build_plan(session: Session, config: Config) -> int:
         raise ValueError("no [consolidate] section in the config")
     cons = config.consolidate
     plan = ConsolidationPlan(
-        created_at=datetime.now(timezone.utc), status="draft", target=str(cons.target), summary="{}"
+        created_at=datetime.now(timezone.utc), status="building", target=str(cons.target), summary="{}"
     )
     session.add(plan)
     session.commit()
@@ -128,17 +128,22 @@ def build_plan(session: Session, config: Config) -> int:
             summary.target_free_bytes = None
     except BaseException:
         # A source was unavailable (or the walk failed): leave no half plan behind.
-        session.rollback()
-        session.execute(delete(ConsolidationItem).where(ConsolidationItem.plan_id == plan_id))
-        session.execute(delete(ConsolidationPlan).where(ConsolidationPlan.id == plan_id))
-        session.commit()
+        try:
+            session.rollback()
+            session.execute(delete(ConsolidationItem).where(ConsolidationItem.plan_id == plan_id))
+            session.execute(delete(ConsolidationPlan).where(ConsolidationPlan.id == plan_id))
+            session.commit()
+        except Exception:
+            pass  # never mask the original error; a leftover "building" plan is not approvable
         raise
     session.execute(
         update(ConsolidationPlan)
         .where(ConsolidationPlan.status == "draft", ConsolidationPlan.id != plan_id)
         .values(status="superseded")
     )
-    session.get(ConsolidationPlan, plan_id).summary = json.dumps(asdict(summary))
+    built = session.get(ConsolidationPlan, plan_id)
+    built.summary = json.dumps(asdict(summary))
+    built.status = "draft"
     session.commit()
     return plan_id
 

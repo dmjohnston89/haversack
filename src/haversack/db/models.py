@@ -103,7 +103,7 @@ class Job(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
-PLAN_STATUSES = ("draft", "approved", "superseded")
+PLAN_STATUSES = ("building", "draft", "approved", "superseded")
 ITEM_STATUSES = (
     "planned",
     "excluded",  # archive check said no models

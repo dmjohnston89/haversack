@@ -1,5 +1,6 @@
 import csv
 import os
+import sys
 import zipfile
 
 import pytest
@@ -10,7 +11,7 @@ from haversack.config import Config, ConsolidateConfig, ConsolidateSource, RootC
 from haversack.consolidate.planner import build_plan, summarize, write_plan_files
 from haversack.db.engine import init_db, session_factory
 from haversack.db.models import ConsolidationItem, ConsolidationPlan
-from haversack.sources.readonly import RootUnavailable
+from haversack.sources.readonly import RootUnavailable, fs_path
 
 KINDS = frozenset({"mesh", "slicer_project", "image"})
 
@@ -186,3 +187,36 @@ def test_plan_leaves_sources_untouched(env):
     write_plan_files(session, cfg, pid)
     after = _snapshot(tmp / "fdm") | _snapshot(tmp / "downloads")
     assert before == after
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="extended-length paths are Windows-only")
+def test_dest_exists_counted_for_long_destination_path(env):
+    cfg, session, tmp = env
+    rel = "/".join(["d" * 50] * 5) + "/a.stl"  # destination path well over 260 characters
+    make_tree(tmp / "fdm", {rel: 5})
+    long_dest = fs_path(tmp / "target" / "S-3D Printing" / rel)
+    assert len(str(tmp / "target" / "S-3D Printing" / rel)) > 260
+    os.makedirs(os.path.dirname(long_dest))
+    with open(long_dest, "wb") as f:
+        f.write(b"x")
+    pid = build_plan(session, cfg)
+    fdm = next(x for x in summarize(session, pid).sources if x.root == "fdm")
+    assert fdm.dest_exists == 1
+
+
+def test_failed_build_leaves_no_draft(env, monkeypatch):
+    from haversack.consolidate import planner
+
+    cfg, session, tmp = env
+    make_tree(tmp / "fdm", {"a.stl": 5, "b.stl": 5})
+    real = planner.iter_entries
+
+    def boom(root, on_error):
+        it = real(root, on_error)
+        yield next(it)
+        raise RuntimeError("killed mid-walk")
+
+    monkeypatch.setattr(planner, "iter_entries", boom)
+    with pytest.raises(RuntimeError, match="killed mid-walk"):
+        build_plan(session, cfg)
+    assert [p for p in session.scalars(select(ConsolidationPlan)) if p.status == "draft"] == []
