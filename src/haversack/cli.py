@@ -17,6 +17,9 @@ app = typer.Typer(help="Haversack: a self-hosted 3D-model library.", no_args_is_
 db_app = typer.Typer(help="Database commands.", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 
+reference_app = typer.Typer(help="Compare the index against the November reference scan.", no_args_is_help=True)
+app.add_typer(reference_app, name="reference")
+
 
 @app.callback()
 def main() -> None:
@@ -120,3 +123,76 @@ def serve(
         os.environ["HAVERSACK_CONFIG"] = str(config)
     load_config(config)  # fail fast on a bad config
     uvicorn.run("haversack.api.app:app_factory", factory=True, host="127.0.0.1", port=port, reload=reload)
+
+
+def _table(headers: list[str], rows: list[list[object]]) -> str:
+    cells = [headers] + [[f"{c:,}" if isinstance(c, int) else str(c) for c in r] for r in rows]
+    widths = [max(len(r[i]) for r in cells) for i in range(len(headers))]
+    lines = []
+    for n, r in enumerate(cells):
+        lines.append("  ".join(c.ljust(widths[0]) if i == 0 else c.rjust(widths[i]) for i, c in enumerate(r)))
+        if n == 0:
+            lines.append("  ".join("-" * w for w in widths))
+    return "\n".join(lines)
+
+
+@reference_app.command("import")
+def reference_import(
+    src: Path = typer.Argument(..., help="Folder containing inventory.csv (and dups.json)."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Copy the November scan files into the data directory."""
+    from haversack.reference.compare import import_reference
+
+    try:
+        copied = import_reference(src, load_config(config))
+    except FileNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2)
+    for p in copied:
+        typer.echo(str(p))
+
+
+@reference_app.command("compare")
+def reference_compare(
+    samples: int = typer.Option(0, "--samples", help="Print up to N example paths per category."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Compare the index against the imported November scan."""
+    from haversack.reference.compare import compare_reference, unconfigured_roots
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            try:
+                roots, dups = compare_reference(session, cfg, max_samples=samples)
+                skipped = unconfigured_roots(cfg)
+            except FileNotFoundError as exc:
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(2)
+    finally:
+        engine.dispose()
+
+    typer.echo(_table(
+        ["root", "reference", "filtered", "indexed", "matched", "only_reference", "only_indexed"],
+        [[r.root, r.reference_files, r.reference_filtered, r.indexed_files, r.matched, r.only_reference, r.only_indexed]
+         for r in roots],
+    ))
+    if skipped:
+        typer.echo(f"not configured: {', '.join(skipped)}")
+    typer.echo("")
+    typer.echo(_table(
+        ["reference_groups", "confirmed", "split", "unhashed", "unmatched", "new_groups", "new_wasted_bytes"],
+        [[dups.reference_groups, dups.confirmed, dups.split, dups.unhashed, dups.unmatched,
+          dups.new_groups, dups.new_wasted_bytes]],
+    ))
+    if samples > 0:
+        sections = [(f"only_reference [{r.root}]", r.only_reference_samples) for r in roots]
+        sections += [(f"only_indexed [{r.root}]", r.only_indexed_samples) for r in roots]
+        sections += [("split", dups.split_samples), ("new_groups", dups.new_group_samples)]
+        for title, items in sections:
+            if items:
+                typer.echo(f"\n{title}:")
+                for item in items[:samples]:
+                    typer.echo(f"  {item}")
