@@ -85,6 +85,7 @@ class ScanRun(Base):
     unchanged: Mapped[int] = mapped_column(Integer, default=0)
     missing: Mapped[int] = mapped_column(Integer, default=0)
     errors: Mapped[int] = mapped_column(Integer, default=0)
+    error_log: Mapped[str | None] = mapped_column(Text)
 
 
 class Job(Base):
