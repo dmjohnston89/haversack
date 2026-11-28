@@ -1,0 +1,27 @@
+.chevron {
+  border: none;
+  background: none;
+  padding: 0 0.4rem 0 0;
+  color: var(--muted);
+}
+
+.detail {
+  background: #fafbfc;
+}
+
+.locations {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 1.4rem;
+}
+
+.locations li {
+  padding: 0.15rem 0;
+  word-break: break-all;
+}
+
+.hash {
+  padding: 0.4rem 0 0 1.4rem;
+  font-size: 0.75rem;
+  word-break: break-all;
+}

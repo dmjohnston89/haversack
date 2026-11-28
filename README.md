@@ -17,3 +17,18 @@ Edit `haversack.toml` (git-ignored): point each root at a real folder and set `d
 uv run pytest -v
 uv run haversack version
 ```
+
+## Frontend
+
+The web UI lives in `frontend/` (React, Vite, TypeScript). It needs Node 24+.
+
+```
+cd frontend
+npm install
+npm run dev        # Vite dev server; proxies /api to http://127.0.0.1:8080
+npm test -- --run  # unit tests
+npm run build      # produces frontend/dist, which `haversack serve` serves at /
+npm run gen:api    # regenerate src/api/schema.d.ts from a running server's OpenAPI
+```
+
+Run `uv run haversack serve` in another terminal for the API while developing.
