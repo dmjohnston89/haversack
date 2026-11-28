@@ -103,3 +103,20 @@ def worker(
     """Run the background job worker (low priority)."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     run_worker(load_config(config), once=once)
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(8080, "--port", help="Port to listen on (host is always 127.0.0.1)."),
+    reload: bool = typer.Option(False, "--reload", help="Auto-reload on code changes (development)."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Serve the API and web UI on 127.0.0.1."""
+    import os
+
+    import uvicorn
+
+    if config is not None:
+        os.environ["HAVERSACK_CONFIG"] = str(config)
+    load_config(config)  # fail fast on a bad config
+    uvicorn.run("haversack.api.app:app_factory", factory=True, host="127.0.0.1", port=port, reload=reload)
