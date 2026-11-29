@@ -18,6 +18,7 @@ import { ConfidenceBar, SupportChip, Thumb } from './InboxBits'
 export type Run = (fn: () => Promise<unknown>, done: string | ((result: unknown) => string)) => Promise<boolean>
 
 const PRINT_TYPES = ['resin', 'fdm', 'either']
+const SUPPORTS = ['presupported', 'unsupported', 'unknown']
 const EDITABLE = ['name', 'creator', 'release', 'print_type'] as const
 type Editable = (typeof EDITABLE)[number]
 const LABELS: Record<string, string> = {
@@ -487,6 +488,27 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
                 />
               )}
               <SupportChip variant={v} />
+              {d.status !== 'ignored' && (
+                <select
+                  className={styles.supportPick}
+                  aria-label={`Support for variant ${label}`}
+                  value={v.support}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const support = e.target.value
+                    void run(
+                      () => postInboxAction({ action: 'set_support', ids: [d.id], variant_ids: [v.id], value: support }),
+                      `Marked ${plural(v.files.length, 'file')} ${support}.`,
+                    )
+                  }}
+                >
+                  {SUPPORTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              )}
               <span className="muted">
                 {v.files.length} file{v.files.length === 1 ? '' : 's'}
               </span>

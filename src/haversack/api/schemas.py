@@ -193,7 +193,8 @@ class InboxDetail(BaseModel):
 
 
 class InboxActionIn(BaseModel):
-    action: Literal["accept", "set_field", "merge", "split", "ignore", "accept_add_files", "reject_add_files"]
+    action: Literal["accept", "set_field", "merge", "split", "ignore", "accept_add_files", "reject_add_files",
+                    "set_support"]
     ids: list[int] = []
     field: str | None = None
     value: dict | list | str | int | float | bool | None = None

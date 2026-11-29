@@ -21,6 +21,7 @@ from haversack.db.models import (
     Location,
     Model,
     Release,
+    SUPPORT_STATES,
     Rule,
     SourceRoot,
     Suggestion,
@@ -37,7 +38,7 @@ from haversack.intake.suggest import json_key, plan_suggestions, suggest_for
 SETTABLE_FIELDS = ("name", "creator", "release", "print_type", "purchased", "tags")
 PRINT_TYPES = ("resin", "fdm", "either")
 SEGMENT_KINDS = ("noise", "bucket")
-FIX_ACTIONS = ("set_field", "merge", "split")
+FIX_ACTIONS = ("set_field", "merge", "split", "set_support")
 _ALL_TABLES = ("model", "variant", "variant_file", "suggestion")
 _TABLES = {
     "model": Model.__table__,
@@ -455,6 +456,44 @@ def merge(session: Session, ids, into_id: int) -> int:
         b.correct(src.id, before={"status": "candidate"}, after={"into_id": target.id, "files": moved})
     b.correct(target.id, after={"merged_ids": [m.id for m in sources]})
     _resuggest(session, target)
+    return b.finish()
+
+
+def set_support(session: Session, model_id: int, variant_id: int, support: str) -> int:
+    """Relabel one variant's support state. If the model already has a variant with that support
+    (same scale and edition), the files join it and the relabelled variant goes away."""
+    _begin(session)
+    if support not in SUPPORT_STATES:
+        raise Invalid(f"support must be one of {', '.join(SUPPORT_STATES)}")
+    (model,) = _models(session, [model_id], ("candidate", "accepted"))
+    variant = session.get(Variant, int(variant_id))
+    if variant is None or variant.model_id != model.id:
+        raise Invalid(f"variant {variant_id} is not in model {model.id}")
+    before = variant.support
+    b = _Batch(session, "set_support", [model.id])
+    if support != before:
+        others = [
+            v for v in session.scalars(select(Variant).where(Variant.model_id == model.id).order_by(Variant.id))
+            if v.id != variant.id and v.support == support and v.scale_mm == variant.scale_mm
+            and (v.edition or "full") == (variant.edition or "full")
+        ]
+        if others:
+            dest = others[0]
+            have = set(session.scalars(select(VariantFile.file_id).where(VariantFile.variant_id == dest.id)))
+            for vf in session.scalars(select(VariantFile).where(VariantFile.variant_id == variant.id)).all():
+                if vf.file_id in have:
+                    session.delete(vf)
+                else:
+                    vf.variant_id = dest.id
+                    have.add(vf.file_id)
+            session.flush()
+            session.delete(variant)
+        else:
+            variant.support = support
+        session.flush()
+    b.correct(model.id, field="support", before={"variant_id": variant.id, "support": before},
+              after={"support": support})
+    _resuggest(session, model)
     return b.finish()
 
 

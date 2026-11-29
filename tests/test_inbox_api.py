@@ -302,3 +302,15 @@ def test_other_operational_error_still_raises(client, monkeypatch):
     behir = _by_name(client)["Behir"]
     with pytest.raises(OperationalError):
         client.post("/api/inbox/actions", json={"action": "accept", "ids": [behir["id"]]})
+
+
+def test_set_support_action(client):
+    ogre = _by_name(client)["Ogre"]
+    detail = client.get(f"/api/inbox/{ogre['id']}").json()
+    unsup = next(v for v in detail["variants"] if v["support"] == "unsupported")
+    body = {"action": "set_support", "ids": [ogre["id"]], "variant_ids": [unsup["id"]], "value": "unknown"}
+    assert client.post("/api/inbox/actions", json=body).status_code == 200
+    after = client.get(f"/api/inbox/{ogre['id']}").json()
+    assert "unsupported" not in {v["support"] for v in after["variants"]}
+    assert client.post("/api/inbox/actions", json={**body, "value": "bogus"}).status_code == 422
+    assert client.post("/api/inbox/actions", json={**body, "value": None}).status_code == 422

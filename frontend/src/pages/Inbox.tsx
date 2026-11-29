@@ -141,6 +141,8 @@ export default function Inbox() {
   const clearToast = useCallback(() => setToast(null), [setToast])
   const [selected, setSelected] = useState<Map<number, InboxRow>>(new Map())
   const [focusedId, setFocusedId] = useState<number | null>(null)
+  // On narrow screens the details open over the list when a row is tapped.
+  const [sheetOpen, setSheetOpen] = useState(false)
   const [threshold, setThreshold] = useState('80')
   const [pending, setPending] = useState<Pending | null>(null)
   const [busy, setBusy] = useState(false)
@@ -569,7 +571,10 @@ export default function Inbox() {
                           className={[tableStyles.clickable, focused && styles.focused, selected.has(r.id) && styles.selected]
                             .filter(Boolean)
                             .join(' ')}
-                          onClick={() => setFocusedId(r.id)}
+                          onClick={() => {
+                            setFocusedId(r.id)
+                            setSheetOpen(true)
+                          }}
                         >
                           <td className={styles.check} onClick={(e) => e.stopPropagation()}>
                             <input
@@ -611,7 +616,10 @@ export default function Inbox() {
           )}
         </div>
 
-        <section className={styles.detailCol} aria-label="Candidate details">
+        <section className={[styles.detailCol, sheetOpen && styles.sheetOpen].filter(Boolean).join(' ')} aria-label="Candidate details">
+          <button type="button" className={styles.sheetBack} onClick={() => setSheetOpen(false)}>
+            ← Back to list
+          </button>
           {focusedId !== null ? (
             <CandidateDetail modelId={focusedId} run={run} busy={busy} />
           ) : (

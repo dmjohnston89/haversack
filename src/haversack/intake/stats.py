@@ -1,6 +1,6 @@
 """Accept/fix statistics of the review inbox: how often the suggestions were right as they stood.
 
-A model counts as accepted "as is" unless a set_field, merge or split Correction (of a batch not
+A model counts as accepted "as is" unless a set_field, set_support, merge or split Correction (of a batch not
 undone) precedes its acceptance; then it is accepted "fixed". Merge sources count as merged, not
 ignored. `scope` limits everything to models whose scope key starts with "<scope>|"
 (a root name, or "<root>/<prefix>").
@@ -84,7 +84,7 @@ def inbox_stats(session: Session, scope: str | None = None) -> InboxStats:
                 stats.accepted_as_is += 1
                 continue
             stats.accepted_fixed += 1
-            for key in {c.field if c.action == "set_field" else c.action for c in fixes}:
+            for key in {c.field or c.action for c in fixes}:
                 fixed_by_field[key] = fixed_by_field.get(key, 0) + 1
     stats.fixed_by_field = dict(sorted(fixed_by_field.items()))
 
