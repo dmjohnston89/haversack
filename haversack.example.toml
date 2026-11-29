@@ -12,6 +12,21 @@ min_dup_size = 4096
 # leftovers and never chosen as the primary copy of a duplicate group.
 leftover_patterns = ["_cleanup/**", "_review/**", "Uploaded/**"]
 
+# Access control (config file or environment only, never editable in the UI).
+# The tunnel port is served only when [access] is set; its requests must carry a valid
+# Cloudflare Access JWT. owner_emails lists the owners; any other Access-authenticated
+# email is a viewer. Environment overrides: HAVERSACK_OWNER_EMAILS (comma-separated),
+# HAVERSACK_LAN_OWNER_PORT, HAVERSACK_ACCESS_TEAM_DOMAIN, HAVERSACK_ACCESS_AUDIENCE.
+# owner_emails = ["owner@example.com"]
+#
+# Optional LAN port whose requests are all treated as owner. Disabled unless set.
+# It must never be the tunnel's target.
+# lan_owner_port = 8081
+#
+# [access]
+# team_domain = "example.cloudflareaccess.com"   # bare hostname, no scheme
+# audience = "<application audience tag>"
+
 # Each [[roots]] table is one source folder. Roots are read-only.
 #   name        unique short name
 #   path        folder to index

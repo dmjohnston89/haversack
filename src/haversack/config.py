@@ -43,6 +43,20 @@ class ConsolidateConfig:
     sources: list[ConsolidateSource]
 
 
+@dataclass(frozen=True)
+class AccessConfig:
+    team_domain: str  # bare hostname, e.g. example.cloudflareaccess.com
+    audience: str
+
+    @property
+    def issuer(self) -> str:
+        return f"https://{self.team_domain}"
+
+    @property
+    def certs_url(self) -> str:
+        return f"https://{self.team_domain}/cdn-cgi/access/certs"
+
+
 @dataclass
 class Config:
     data_dir: Path
@@ -51,6 +65,9 @@ class Config:
     db_path: Path | None = None
     min_dup_size: int = DEFAULT_MIN_DUP_SIZE  # smaller files never form duplicate groups
     consolidate: ConsolidateConfig | None = None
+    access: AccessConfig | None = None
+    owner_emails: tuple[str, ...] = ()  # lowercased, stripped
+    lan_owner_port: int | None = None
 
     def __post_init__(self) -> None:
         if self.db_path is None:
@@ -141,6 +158,47 @@ def _parse_consolidate(raw: dict, base: str, roots: list[RootConfig]) -> Consoli
     return ConsolidateConfig(target=target, sources=sources)
 
 
+def _env(name: str) -> str | None:
+    """An environment variable, with unset and empty both meaning None."""
+    return os.environ.get(name) or None
+
+
+def _parse_emails(values) -> tuple[str, ...]:
+    if isinstance(values, str):
+        raise ValueError("owner_emails must be a list of email addresses")
+    return tuple(e for e in (str(v).strip().lower() for v in values) if e)
+
+
+def _parse_port(value) -> int | None:
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        port = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"lan_owner_port must be an integer, got {value!r}") from None
+    if not 1 <= port <= 65535:
+        raise ValueError(f"lan_owner_port {port} must be between 1 and 65535")
+    return port
+
+
+def _parse_access(raw: dict) -> AccessConfig | None:
+    team_domain = _env("HAVERSACK_ACCESS_TEAM_DOMAIN") or raw.get("team_domain") or None
+    audience = _env("HAVERSACK_ACCESS_AUDIENCE") or raw.get("audience") or None
+    if team_domain is None and audience is None:
+        return None
+    if team_domain is None or audience is None:
+        raise ValueError("access: team_domain and audience must both be set")
+    team_domain = str(team_domain).strip().lower()
+    if not team_domain or "://" in team_domain or "/" in team_domain or any(c.isspace() for c in team_domain):
+        raise ValueError(f"access: team_domain {team_domain!r} must be a bare hostname (no scheme or slash)")
+    audience = str(audience).strip()
+    if not audience:
+        raise ValueError("access: team_domain and audience must both be set")
+    return AccessConfig(team_domain=team_domain, audience=audience)
+
+
 def load_config(path: Path | None = None) -> Config:
     """Load config from `path`, else $HAVERSACK_CONFIG, else ./haversack.toml, else defaults.
 
@@ -161,6 +219,10 @@ def load_config(path: Path | None = None) -> Config:
     db_path = Path(os.path.abspath(os.path.join(base, raw["db_path"]))) if "db_path" in raw else None
     roots = [_parse_root(r) for r in raw.get("roots", [])]
     consolidate = _parse_consolidate(raw["consolidate"], base, roots) if "consolidate" in raw else None
+    env_emails = _env("HAVERSACK_OWNER_EMAILS")
+    owner_emails = _parse_emails(env_emails.split(",") if env_emails else raw.get("owner_emails", []))
+    lan_owner_port = _parse_port(_env("HAVERSACK_LAN_OWNER_PORT") or raw.get("lan_owner_port"))
+    access = _parse_access(raw.get("access", {}))
     config = Config(
         data_dir=data_dir,
         roots=roots,
@@ -168,6 +230,9 @@ def load_config(path: Path | None = None) -> Config:
         db_path=db_path,
         min_dup_size=int(raw.get("min_dup_size", DEFAULT_MIN_DUP_SIZE)),
         consolidate=consolidate,
+        access=access,
+        owner_emails=owner_emails,
+        lan_owner_port=lan_owner_port,
     )
     _check_paths(config, base)
     return config
