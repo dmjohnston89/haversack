@@ -241,6 +241,13 @@ describe('Inbox page', () => {
     expect(posts('/api/inbox/actions')[0].body).toEqual({ action: 'split', ids: [1], variant_ids: [12], file_ids: [] })
   })
 
+  it('shows each file\'s full path', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    expect(await within(panel).findByText('imp/Grimforge/Behir/Supported/Behir_Body.stl')).toBeInTheDocument()
+    expect(within(panel).getByText('imp/Grimforge/Behir/Unsupported/Behir_Body.stl')).toBeInTheDocument()
+  })
+
   it('posts undo', async () => {
     wrap(<Inbox />)
     await screen.findByRole('row', { name: /Behir/ })
