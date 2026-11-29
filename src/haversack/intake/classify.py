@@ -28,7 +28,7 @@ def _creator(norm: NormSeg, rules: RuleSet) -> list[int]:
     return []
 
 
-def _covered_by(norm: NormSeg, entries: tuple[Entry, ...]) -> list[int]:
+def covered_by(norm: NormSeg, entries: tuple[Entry, ...]) -> list[int]:
     """Rule ids if the whole segment consists of tokens from `entries`, else []."""
     for e in entries:
         if e.regex is not None and e.regex.fullmatch(norm.key):
@@ -71,11 +71,11 @@ def classify_segment(norm: NormSeg, rules: RuleSet) -> SegClass:
     for e in rules.normalize:
         if e.value == "transfer_prefix" and e.regex is not None and e.regex.fullmatch(norm.key):
             return SegClass("noise", (e.rule_id,))
-    noise_only = _covered_by(norm, rules.noise_tokens)
+    noise_only = covered_by(norm, rules.noise_tokens)
     if noise_only:
         return SegClass("noise", tuple(noise_only))
     # Mixed noise and bucket words ("Heroes STL", "New Models") are a bucket.
-    mixed = _covered_by(norm, rules.noise_tokens + rules.bucket_tokens)
+    mixed = covered_by(norm, rules.noise_tokens + rules.bucket_tokens)
     if mixed:
         return SegClass("bucket", tuple(mixed))
     return SegClass("name")

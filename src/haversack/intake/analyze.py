@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from haversack.db.models import Location
-from haversack.intake.classify import SegClass, _covered_by, classify_segment
+from haversack.intake.classify import SegClass, covered_by, classify_segment
 from haversack.intake.normalize import NormSeg, make_key, normalize_segment
 from haversack.intake.rules import RuleSet
 from haversack.intake.tokens import Tokens, detect_tokens, find_phrase, model_stem, strip_extension, tokenize
@@ -122,7 +122,7 @@ class Analyzer:
             return norm
         lead, rest = pieces
         lead_norm = NormSeg(display=lead, key=make_key(lead))
-        if not lead_norm.key or not _covered_by(lead_norm, self.rules.noise_tokens):
+        if not lead_norm.key or not covered_by(lead_norm, self.rules.noise_tokens):
             return norm
         return NormSeg(display=rest.strip(), key=make_key(rest), date_hint=norm.date_hint, fired=norm.fired)
 

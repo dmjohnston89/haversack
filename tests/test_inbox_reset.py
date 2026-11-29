@@ -10,7 +10,7 @@ from haversack.cli import app
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
 from haversack.db.models import (
-    Correction, File, InboxBatch, Job, Model, Suggestion, Variant, VariantFile,
+    Correction, CreatorAlias, File, InboxBatch, Job, Location, Model, Rule, Suggestion, Variant, VariantFile,
 )
 
 
@@ -100,3 +100,68 @@ def test_deletes_candidates_backs_up_and_enqueues_group(env):
         assert conn.execute("SELECT count(*) FROM model").fetchone()[0] == 2
     finally:
         conn.close()
+
+
+def test_other_tables_untouched(env):
+    session, cfg, _ = env
+    _model(session, "a")
+    tables = (File, Location, Rule, CreatorAlias)
+
+    def counts():
+        session.expire_all()
+        return [session.scalar(select(func.count()).select_from(t)) for t in tables]
+
+    before = counts()
+    assert before[0] == 1 and before[2] > 0
+    assert _run(cfg).exit_code == 0
+    assert counts() == before
+
+
+def test_backup_failure_aborts_before_deleting(env, monkeypatch):
+    session, cfg, _ = env
+    _model(session, "a")
+
+    def boom(_cfg):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("haversack.cli.backup_db", boom)
+    before = _counts(session)
+    r = _run(cfg)
+    assert r.exit_code == 1 and "Backup failed" in r.output
+    assert r.exception is None or isinstance(r.exception, SystemExit)
+    assert _counts(session) == before
+
+
+@pytest.mark.parametrize("kind", ["group", "unpack"])
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_refuses_while_group_or_unpack_job_active(env, kind, status):
+    session, cfg, data = env
+    _model(session, "a")
+    session.add(Job(kind=kind, payload={}, status=status, attempts=0))
+    session.commit()
+    before = _counts(session)
+    r = _run(cfg)
+    assert r.exit_code == 1 and kind in r.output
+    assert _counts(session) == before
+    assert not (data / "backups").exists()
+
+
+def test_recheck_under_lock_refuses_edit_made_during_backup(env, monkeypatch):
+    session, cfg, _ = env
+    m = _model(session, "a")
+    from haversack.cli import backup_db as real
+
+    def backup_then_accept(c):
+        path = real(c)  # the owner accepts the model right after the pre-check, during the backup
+        eng = init_db(c)
+        with session_factory(eng)() as other:
+            other.get(Model, m.id).status = "accepted"
+            other.commit()
+        eng.dispose()
+        return path
+
+    monkeypatch.setattr("haversack.cli.backup_db", backup_then_accept)
+    r = _run(cfg)
+    assert r.exit_code == 1 and "reviewed" in r.output
+    session.expire_all()
+    assert session.get(Model, m.id).status == "accepted"
