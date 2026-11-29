@@ -588,3 +588,38 @@ def test_stats_with_split_and_add_files(env):
     assert s.fixed_by_field == {"split": 2}
     assert s.files_in_accepted == 4
     assert s.accept_rate == pytest.approx(1 / 3, abs=1e-4)
+
+
+def test_reject_add_files_undo_and_not_resurrected(env):
+    env.add({"Behir/Supported/Behir_Body_Supported.stl": 100}).index().group()
+    model = _model(env, "Behir")
+    actions.accept(env.session, [model.id])
+    env.session.commit()
+    env.add({"Behir/Supported/Behir_Head_Supported.stl": 120}).index().group()
+    add = env.suggestion(model, "add_files")
+    before = _dump(env)
+    batch_id = actions.reject_add_files(env.session, add.id)
+    env.session.commit()
+    env.session.refresh(add)
+    assert add.status == "rejected" and len(env.vfiles(model)) == 1
+    (c,) = env.session.scalars(select(Correction).where(Correction.batch_id == batch_id)).all()
+    assert (c.action, c.model_id, c.field, c.suggestion_id) == ("reject_add_files", model.id, "add_files", add.id)
+    with pytest.raises(ActionError):
+        actions.reject_add_files(env.session, add.id)
+    env.session.rollback()
+    # undo brings the pending suggestion back exactly
+    assert actions.undo_last(env.session) == batch_id
+    env.session.commit()
+    assert _dump(env) == before
+    # dismissed again, a regroup does not suggest the same file set again
+    actions.reject_add_files(env.session, add.id)
+    env.session.commit()
+    env.group()
+    env.session.expire_all()
+    assert env.session.scalars(select(Suggestion).where(
+        Suggestion.field == "add_files", Suggestion.status == "pending")).all() == []
+
+
+def test_reject_add_files_unknown_suggestion(env):
+    with pytest.raises(ActionError):
+        actions.reject_add_files(env.session, 12345)

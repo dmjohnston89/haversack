@@ -250,3 +250,55 @@ def test_pending_add_files_listed_for_accepted_models(client, env):
     r = client.post("/api/inbox/actions", json={"action": "accept_add_files", "suggestion_id": item["suggestion_id"]})
     assert r.status_code == 200, r.text
     assert client.get("/api/inbox/add-files").json() == []
+
+
+def test_reject_add_files_then_regroup_stays_dismissed(client, env):
+    behir = _by_name(client)["Behir"]
+    assert client.post("/api/inbox/actions", json={"action": "accept", "ids": [behir["id"]]}).status_code == 200
+    env.add({"Behir/Supported/Behir_Tail_Supported.stl": 150}).index().group()
+    (item,) = client.get("/api/inbox/add-files").json()
+    r = client.post("/api/inbox/actions", json={"action": "reject_add_files", "suggestion_id": item["suggestion_id"]})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/inbox/add-files").json() == []
+    assert client.post("/api/inbox/regroup").status_code == 202
+    from haversack.jobs.worker import run_worker
+
+    run_worker(env.cfg, once=True)
+    assert client.get("/api/inbox/add-files").json() == []
+    assert client.post("/api/inbox/undo").json()["batch_id"] is not None  # the dismissal is undoable
+    assert [i["suggestion_id"] for i in client.get("/api/inbox/add-files").json()] == [item["suggestion_id"]]
+
+
+def test_reject_add_files_needs_suggestion_id(client):
+    r = client.post("/api/inbox/actions", json={"action": "reject_add_files"})
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("message", ["database is locked", "database table is busy"])
+def test_locked_database_is_503_with_retry_after(client, monkeypatch, message):
+    from sqlalchemy.exc import OperationalError
+
+    from haversack.intake import actions
+
+    def locked(*a, **k):
+        raise OperationalError("BEGIN IMMEDIATE", None, Exception(message))
+
+    monkeypatch.setattr(actions, "accept", locked)
+    behir = _by_name(client)["Behir"]
+    r = client.post("/api/inbox/actions", json={"action": "accept", "ids": [behir["id"]]})
+    assert r.status_code == 503 and r.headers["retry-after"] == "2"
+    assert "busy" in r.json()["detail"]
+
+
+def test_other_operational_error_still_raises(client, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from haversack.intake import actions
+
+    def broken(*a, **k):
+        raise OperationalError("SELECT", None, Exception("no such table: model"))
+
+    monkeypatch.setattr(actions, "accept", broken)
+    behir = _by_name(client)["Behir"]
+    with pytest.raises(OperationalError):
+        client.post("/api/inbox/actions", json={"action": "accept", "ids": [behir["id"]]})

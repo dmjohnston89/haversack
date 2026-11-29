@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import exists, func, or_, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from haversack.api import schemas
@@ -43,13 +44,22 @@ Sort = Literal["confidence_desc", "confidence_asc", "name", "files", "newest"]
 
 
 def _run(session: Session, fn, *args, **kwargs):
-    """Run one action and commit; roll back and answer with its status on any failure."""
+    """Run one action and commit; roll back and answer with its status on any failure.
+
+    A write lock that could not be had in time (the worker is in a group batch) is a 503 to retry.
+    """
     try:
         result = fn(session, *args, **kwargs)
         session.commit()
     except actions.ActionError as exc:
         session.rollback()
         raise HTTPException(exc.status, str(exc)) from None
+    except OperationalError as exc:
+        session.rollback()
+        text = str(exc.orig if exc.orig is not None else exc).lower()
+        if "locked" in text or "busy" in text:
+            raise HTTPException(503, "the database is busy, try again", headers={"Retry-After": "2"}) from None
+        raise
     except Exception:
         session.rollback()
         raise
@@ -304,11 +314,12 @@ def inbox_action(body: schemas.InboxActionIn, session: SessionDep) -> schemas.In
         batch_id, new_id = _run(session, actions.split, body.ids[0], variant_ids=body.variant_ids,
                                 file_ids=body.file_ids)
         return schemas.InboxActionOut(batch_id=batch_id, model_id=new_id)
-    # accept_add_files
+    # accept_add_files / reject_add_files
     suggestion_id = body.suggestion_id if body.suggestion_id is not None else (body.ids[0] if body.ids else None)
     if suggestion_id is None:
-        raise HTTPException(422, "accept_add_files needs suggestion_id")
-    return schemas.InboxActionOut(batch_id=_run(session, actions.accept_add_files, suggestion_id))
+        raise HTTPException(422, f"{body.action} needs suggestion_id")
+    fn = actions.accept_add_files if body.action == "accept_add_files" else actions.reject_add_files
+    return schemas.InboxActionOut(batch_id=_run(session, fn, suggestion_id))
 
 
 @router.post("/inbox/undo", response_model=schemas.UndoOut)

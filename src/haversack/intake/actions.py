@@ -1,4 +1,5 @@
-"""Review-inbox actions (spec 8.5): accept, set field, merge, split, ignore, add files, learn, undo.
+"""Review-inbox actions (spec 8.5): accept, set field, merge, split, ignore, add files (accept or
+dismiss), learn, undo.
 
 Every action writes its Corrections under one InboxBatch whose snapshot holds the rows the action
 touched as they were before it; `undo_last` restores that snapshot exactly (ids included). Nothing
@@ -552,6 +553,23 @@ def accept_add_files(session: Session, suggestion_id: int) -> int:
     s.status = "accepted"
     session.flush()
     b.correct(model.id, field="add_files", after={"file_ids": added}, suggestion_id=s.id, rule_id=s.rule_id)
+    return b.finish()
+
+
+def reject_add_files(session: Session, suggestion_id: int) -> int:
+    """Dismiss a pending add_files suggestion; group never suggests the same file set for that model again."""
+    _begin(session)
+    s = session.get(Suggestion, int(suggestion_id))
+    if s is None or s.field != "add_files":
+        raise NotFound(f"no add_files suggestion {suggestion_id}")
+    if s.status != "pending":
+        raise ActionError(f"suggestion {s.id} is {s.status}")
+    b = _Batch(session, "reject_add_files", [s.model_id], ("suggestion",))
+    s.status = "rejected"
+    session.flush()
+    b.correct(s.model_id, field="add_files", before={"status": "pending"},
+              after={"status": "rejected", "file_ids": (s.value or {}).get("file_ids", [])},
+              suggestion_id=s.id, rule_id=s.rule_id)
     return b.finish()
 
 
