@@ -720,3 +720,75 @@ def test_set_file_support_validates(env):
     actions.accept(env.session, [model.id])
     env.session.commit()
     assert inbox_stats(env.session).fixed_by_field == {"support": 1}
+
+
+def _segment_kind(env, model, raw):
+    from haversack.intake.analyze import Analyzer
+    from haversack.intake.rules import active_rules
+    analyzer = Analyzer(active_rules(env.session), lambda i: env.session.get(Location, i))
+    vf = env.session.scalars(
+        select(VariantFile).join(Variant, Variant.id == VariantFile.variant_id).where(Variant.model_id == model.id)
+    ).first()
+    loc = env.session.get(Location, vf.location_id)
+    return {s.raw: s.cls.kind for s in analyzer.chain(loc)[0]}[raw]
+
+
+def test_noise_overrides_an_earlier_alias_for_the_same_segment(env):
+    env.add({"Grimforge/Behir/Behir.stl": 100, "Grimforge/Ogre/Ogre.stl": 110}).index().group()
+    behir = _model(env, "Behir")
+    alias = actions.learn_alias(env.session, "Grimforge", "Grimforge Studio")
+    env.session.commit()
+    assert _pending(env, behir)["creator"].value == "Grimforge Studio"
+    result = actions.learn_segment(env.session, "Grimforge", "noise")
+    env.session.commit()
+    assert env.session.get(Rule, alias.rule_id).enabled is False
+    assert env.session.scalars(select(CreatorAlias)).all() == []
+    assert "creator" not in _pending(env, behir)
+    assert _segment_kind(env, behir, "Grimforge") == "noise"
+    assert result.affected == 2
+    # undo brings the alias back
+    actions.undo_last(env.session)
+    env.session.commit()
+    assert env.session.get(Rule, alias.rule_id).enabled is True
+    assert env.session.scalars(select(CreatorAlias)).one().pattern == "grimforge"
+    assert _pending(env, behir)["creator"].value == "Grimforge Studio"
+
+
+def test_reusing_a_noise_rule_still_overrides_a_newer_alias(env):
+    """The NAS case: noise was learned after the alias but the alias kept winning; learning it
+    again must switch the alias off even though the noise rule already exists."""
+    env.add({"Grimforge/Behir/Behir.stl": 100}).index().group()
+    behir = _model(env, "Behir")
+    alias = actions.learn_alias(env.session, "Grimforge", "Grimforge Studio")
+    env.session.add(Rule(kind="noise_token", origin="correction", enabled=True, payload={
+        "name": "correction-noise-grimforge", "match": "literal", "value": "grimforge", "role": "noise"}))
+    env.session.commit()
+    assert _segment_kind(env, behir, "Grimforge") == "creator"
+    actions.learn_segment(env.session, "Grimforge", "noise")
+    env.session.commit()
+    assert env.session.get(Rule, alias.rule_id).enabled is False
+    assert _segment_kind(env, behir, "Grimforge") == "noise"
+
+
+def test_alias_overrides_an_earlier_noise_rule_for_the_same_segment(env):
+    env.add({"Grimforge/Behir/Behir.stl": 100}).index().group()
+    behir = _model(env, "Behir")
+    noise = actions.learn_segment(env.session, "Grimforge", "noise")
+    env.session.commit()
+    actions.learn_alias(env.session, "Grimforge", "Grimforge Studio")
+    env.session.commit()
+    assert env.session.get(Rule, noise.rule_id).enabled is False
+    assert _segment_kind(env, behir, "Grimforge") == "creator"
+    actions.undo_last(env.session)
+    env.session.commit()
+    assert env.session.get(Rule, noise.rule_id).enabled is True
+
+
+def test_bucket_overrides_an_earlier_noise_rule_for_the_same_segment(env):
+    _release_layout(env)
+    noise = actions.learn_segment(env.session, "Loot", "noise")
+    env.session.commit()
+    bucket = actions.learn_segment(env.session, "Loot", "bucket")
+    env.session.commit()
+    assert env.session.get(Rule, noise.rule_id).enabled is False
+    assert env.session.get(Rule, bucket.rule_id).enabled is True
