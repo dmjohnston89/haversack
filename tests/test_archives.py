@@ -11,6 +11,7 @@ from conftest import make_tree
 from sqlalchemy import select
 
 from haversack.archives.extract import (
+    SEVENZIP,
     ArchiveError,
     ArchiveTooLarge,
     extract_archive,
@@ -23,8 +24,8 @@ from haversack.db.models import File, Location
 from haversack.scan.hasher import hash_pending
 from haversack.scan.scanner import scan_root, sync_roots
 
-NO_7Z = shutil.which("7zz") is None
-needs_7z = pytest.mark.skipif(NO_7Z, reason="7zz not installed")
+NO_7Z = shutil.which(SEVENZIP) is None
+needs_7z = pytest.mark.skipif(NO_7Z, reason=f"{SEVENZIP} not installed")
 BIG = 10**12  # max_bytes that never triggers
 
 
@@ -124,7 +125,7 @@ def test_volume_role():
 
 
 def _sevenz(args: list[str], cwd: Path):
-    subprocess.run(["7zz", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run([SEVENZIP, *args], cwd=cwd, check=True, capture_output=True)
 
 
 @needs_7z
@@ -849,3 +850,115 @@ def test_changed_nested_archive_member_resets_unpack_failure(env):
     session.commit()
     session.refresh(child)
     assert child.unpack_error is None and child.unpack_attempted_at is None and not child.unpack_retryable
+
+
+# ---------------------------------------------------------------- listing parser hardening
+
+
+def _listing(*blocks: str) -> str:
+    return "Path = x.7z\nType = 7z\n\n----------\n" + "".join(b + "\n\n" for b in blocks)
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\x85", "\x1c", "\x1d", "\x1e"])
+def test_parse_listing_rejects_separator_in_name(sep):
+    """A name holding a character str.splitlines() treats as a line break must not fake a block break."""
+    from haversack.archives.extract import _parse_listing
+
+    text = _listing(f"Path = a{sep}{sep}b.stl\nFolder = -\nSize = 1\nSymbolic Link = /etc/passwd\nAttributes = A lrwxrwxrwx")
+    with pytest.raises(ArchiveError, match="invalid"):
+        _parse_listing(text)
+
+
+def test_parse_listing_rejects_block_without_path():
+    from haversack.archives.extract import _parse_listing
+
+    with pytest.raises(ArchiveError, match="Path"):
+        _parse_listing(_listing("Path = a.stl\nSize = 1", "Size = 2\nAttributes = A lrwxrwxrwx"))
+
+
+def test_parse_listing_rejects_control_chars_and_strips_cr():
+    from haversack.archives.extract import _parse_listing
+
+    with pytest.raises(ArchiveError, match="invalid"):
+        _parse_listing(_listing("Path = a\x07b.stl\nSize = 1"))
+    crlf = "Path = x.7z\r\n\r\n----------\r\nPath = a.stl\r\nSize = 4\r\nAttributes = A lrwxrwxrwx\r\n\r\n"
+    entries = _parse_listing(crlf)
+    assert [(e.path, e.size, e.is_link) for e in entries] == [("a.stl", 4, True)]
+
+
+def test_parse_listing_rejects_duplicate_keys():
+    from haversack.archives.extract import _parse_listing
+
+    with pytest.raises(ArchiveError):
+        _parse_listing(_listing("Path = a.stl\nSize = 1\nPath = b.stl"))
+
+
+def test_colon_in_name_allowed_off_windows(monkeypatch):
+    from haversack.archives import extract
+
+    monkeypatch.setattr(extract, "_WINDOWS", False)
+    assert extract._unsafe_reason("Behir: Body.stl") is None
+    assert extract._unsafe_reason("a/Part 1: Head.stl") is None
+    assert "drive" in extract._unsafe_reason("C:/x.stl")
+    assert "drive" in extract._unsafe_reason("C:x.stl")
+    assert "drive" in extract._unsafe_reason("a/C:/x.stl")
+    assert extract._unsafe_reason("a/../../x.stl") == "path traversal"
+    assert extract._unsafe_reason("a\u2028b.stl") == "invalid name"
+    monkeypatch.setattr(extract, "_WINDOWS", True)
+    assert "drive" in extract._unsafe_reason("Behir: Body.stl")
+
+
+def test_zip_colon_member_extracted_off_windows(tmp_path, monkeypatch):
+    from haversack.archives import extract
+
+    if os.name == "nt":
+        pytest.skip("a colon cannot appear in a Windows file name")
+    monkeypatch.setattr(extract, "_WINDOWS", False)
+    src = _zip(tmp_path / "a.zip", {"Behir: Body.stl": b"abc"})
+    res = _extract(src, tmp_path / "cache" / "h")
+    assert [m.member_path for m in res.members] == ["Behir: Body.stl"] and res.skipped == []
+
+
+def _unsupported_zip_open(*a, **k):
+    raise NotImplementedError("That compression method is not supported")
+
+
+def test_zip_unsupported_method_falls_back_to_7z(tmp_path, monkeypatch):
+    """Deflate64 / PPMd raise NotImplementedError in zipfile: the archive goes to the 7-Zip binary instead."""
+    from haversack.archives import extract
+
+    src = _zip(tmp_path / "a.zip", {"a.stl": b"abc"})
+    monkeypatch.setattr(extract.zipfile.ZipFile, "open", _unsupported_zip_open)
+    calls = []
+
+    def fake_7z(src_, tmp, max_bytes, min_free):
+        calls.append(src_)
+        assert list(tmp.iterdir()) == []  # the zip attempt left nothing behind
+        (tmp / "a.stl").write_bytes(b"abc")
+        return extract.ExtractResult(members=extract.list_members(tmp), bytes_written=3)
+
+    monkeypatch.setattr(extract, "_extract_7z", fake_7z)
+    res = _extract(src, tmp_path / "cache" / "h")
+    assert calls == [src] and [m.member_path for m in res.members] == ["a.stl"]
+    assert (tmp_path / "cache" / "h" / "a.stl").read_bytes() == b"abc"
+
+
+@needs_7z
+def test_zip_unsupported_method_fallback_real_7z(tmp_path, monkeypatch):
+    from haversack.archives import extract
+
+    src = _zip(tmp_path / "a.zip", {"d/a.stl": b"abc", "b.stl": b"zz"})
+    monkeypatch.setattr(extract.zipfile.ZipFile, "open", _unsupported_zip_open)
+    res = _extract(src, tmp_path / "cache" / "h")
+    assert {m.member_path: m.size for m in res.members} == {"d/a.stl": 3, "b.stl": 2}
+
+
+def test_7z_binary_from_env():
+    """HAVERSACK_7Z_BIN picks the 7-Zip binary (checked in a fresh interpreter: reloading would split classes)."""
+    import sys
+
+    code = "from haversack.archives import extract; print(extract.SEVENZIP)"
+    for value, expected in (("7z", "7z"), ("", "7zz")):
+        env = {**os.environ, "HAVERSACK_7Z_BIN": value}
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+        assert out.stdout.strip() == expected

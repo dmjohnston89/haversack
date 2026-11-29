@@ -1,7 +1,7 @@
 """Safe extraction of zip / 7z / rar archives into a cache folder.
 
 Output goes to `<dest>.partial` and is renamed to `dest` only on success; every failure removes it.
-Sources are only read (`open_ro`, or `7zz` reading the path). Nothing is ever written outside `dest`'s
+Sources are only read (`open_ro`, or the 7-Zip binary reading the path). Nothing is ever written outside `dest`'s
 parent: unsafe entries (traversal, absolute paths, drive letters, links) are skipped or reject the archive.
 """
 
@@ -18,10 +18,13 @@ from pathlib import Path
 
 from haversack.sources.readonly import open_ro
 
-SEVENZIP = "7zz"
+SEVENZIP = os.environ.get("HAVERSACK_7Z_BIN") or "7zz"  # the 7-Zip binary; the image sets the one that reads Rar
 CHUNK = 1024 * 1024
 _POLL_SECONDS = 0.5
 _DRIVE = re.compile(r"^[A-Za-z]:")
+_WINDOWS = os.name == "nt"  # there a colon switches drives or opens a stream; elsewhere it is a plain character
+# C0/C1 controls (U+0085 and \x1c-\x1e among them) and U+2028/U+2029: legal in a name, but they break lines.
+_BAD_NAME_CHARS = re.compile("[\x00-\x1f\x7f-\x9f  ]")
 _LINK_ATTR = re.compile(r"(?:^|\s)l[rwxsStT-]{9}(?:\s|$)")
 _LATER_PART_RAR = re.compile(r"\.part0*([2-9]|[1-9]\d+)\.rar$", re.I)
 _FIRST_PART_RAR = re.compile(r"\.part0*1\.rar$", re.I)
@@ -83,12 +86,14 @@ def volume_role(name: str) -> str:
 
 def _unsafe_reason(name: str) -> str | None:
     n = name.replace("\\", "/")
-    if "\x00" in n:
+    if _BAD_NAME_CHARS.search(n):
         return "invalid name"
     if n.startswith("/"):
         return "absolute path"
     parts = n.split("/")
-    if _DRIVE.match(n) or any(":" in part for part in parts):  # a mid-path "C:" would switch drives on Windows
+    # "C:" at the start of any component is a drive form everywhere. On Windows any colon is rejected
+    # (a mid-path "C:" switches drives, "a:b" opens a stream); elsewhere a colon in a name is ordinary.
+    if any(_DRIVE.match(part) for part in parts) or (_WINDOWS and any(":" in part for part in parts)):
         return "drive letter"
     if ".." in parts:
         return "path traversal"
@@ -155,7 +160,12 @@ def extract_archive(src: Path, dest: Path, *, max_bytes: int, min_free: int) -> 
     try:
         tmp.mkdir()
         if src.suffix.lower() == ".zip":
-            result = _extract_zip(src, tmp, max_bytes, min_free)
+            try:
+                result = _extract_zip(src, tmp, max_bytes, min_free)
+            except _ZipUnsupported:  # Deflate64, PPMd ...: zipfile cannot decode it, 7-Zip can
+                shutil.rmtree(tmp)
+                tmp.mkdir()
+                result = _extract_7z(src, tmp, max_bytes, min_free)
         else:
             result = _extract_7z(src, tmp, max_bytes, min_free)
         os.replace(tmp, dest)
@@ -168,6 +178,10 @@ def extract_archive(src: Path, dest: Path, *, max_bytes: int, min_free: int) -> 
 
 
 # ---------------------------------------------------------------- zip
+
+
+class _ZipUnsupported(Exception):
+    """zipfile does not implement the archive's compression method."""
 
 
 def _extract_zip(src: Path, tmp: Path, max_bytes: int, min_free: int) -> ExtractResult:
@@ -210,7 +224,9 @@ def _extract_zip(src: Path, tmp: Path, max_bytes: int, min_free: int) -> Extract
                     raise ArchiveTooLarge(
                         f"not enough free space: below {min_free} bytes while unpacking", retryable=True
                     )
-    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+    except NotImplementedError as exc:
+        raise _ZipUnsupported(str(exc)) from exc
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
         raise ArchiveError(f"cannot read zip: {type(exc).__name__}: {exc}") from exc
     members, _links = _walk(tmp)
     result.members = members
@@ -218,7 +234,7 @@ def _extract_zip(src: Path, tmp: Path, max_bytes: int, min_free: int) -> Extract
     return result
 
 
-# ---------------------------------------------------------------- 7z / rar via 7zz
+# ---------------------------------------------------------------- 7z / rar via the 7-Zip binary (SEVENZIP)
 
 
 def _run_7zz(args: list[str], **kw) -> subprocess.CompletedProcess:
@@ -229,8 +245,14 @@ def _run_7zz(args: list[str], **kw) -> subprocess.CompletedProcess:
 
 
 def _parse_listing(text: str) -> list[_Entry]:
-    """Entries of `7zz l -slt` output (the blocks after the `----------` line)."""
-    lines = text.splitlines()
+    """Entries of `7zz l -slt` output (the blocks after the `----------` line).
+
+    Lines are split on "\\n" only: str.splitlines() also breaks on characters that are legal in a name
+    (U+2028, U+0085, \\x1c ...), so a crafted name could fake a block break and hide its real attributes.
+    Anything not understood (a block without Path, a repeated key, a line that is not `key = value`, a
+    control or line-separator character) rejects the whole archive.
+    """
+    lines = [ln.removesuffix("\r") for ln in text.split("\n")]
     try:
         start = lines.index("----------") + 1
     except ValueError:
@@ -239,8 +261,10 @@ def _parse_listing(text: str) -> list[_Entry]:
     block: dict[str, str] = {}
 
     def flush() -> None:
-        if "Path" not in block:
+        if not block:
             return
+        if "Path" not in block:
+            raise ArchiveError("cannot list archive: an entry without a Path")
         attrs = block.get("Attributes", "")
         is_dir = block.get("Folder") == "+" or attrs.startswith("D")
         is_link = bool(block.get("Symbolic Link") or block.get("Hard Link") or _LINK_ATTR.search(attrs))
@@ -252,9 +276,16 @@ def _parse_listing(text: str) -> list[_Entry]:
             flush()
             block = {}
             continue
+        if _BAD_NAME_CHARS.search(line):
+            raise ArchiveError(f"invalid entry name in archive: {line[:120]!r}")
         key, sep, value = line.partition(" = ")
-        if sep:
-            block[key] = value
+        if not sep:
+            key, sep, value = line.partition(" =")  # a key with an empty value ("Comment =")
+            if not sep or value:
+                raise ArchiveError(f"cannot list archive: unexpected line {line[:120]!r}")
+        if key in block:
+            raise ArchiveError(f"cannot list archive: {key} repeated in one entry")
+        block[key] = value
     flush()
     return entries
 
@@ -284,8 +315,8 @@ def _list_7z(src: Path) -> list[_Entry]:
     output = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
         raise ArchiveError(f"cannot list archive: {_tail(output)}", retryable=bool(_MISSING_VOLUME.search(output)))
-    if "----------" not in (proc.stdout or "").splitlines():
-        raise ArchiveError("cannot list archive: unrecognised 7zz output")
+    if "----------" not in [ln.removesuffix("\r") for ln in (proc.stdout or "").split("\n")]:
+        raise ArchiveError(f"cannot list archive: unrecognised {SEVENZIP} output")
     entries = _parse_listing(proc.stdout)
     if not entries:
         raise ArchiveError("cannot list archive: no entries")
@@ -334,7 +365,7 @@ def _extract_7z(src: Path, tmp: Path, max_bytes: int, min_free: int) -> ExtractR
             log.seek(0)
             output = log.read().decode("utf-8", "replace")
             raise ArchiveError(
-                f"7zz failed ({proc.returncode}): {_tail(output)}", retryable=bool(_MISSING_VOLUME.search(output))
+                f"{SEVENZIP} failed ({proc.returncode}): {_tail(output)}", retryable=bool(_MISSING_VOLUME.search(output))
             )
 
     members, links = _walk(tmp)
