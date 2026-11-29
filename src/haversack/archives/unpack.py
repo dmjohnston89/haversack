@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from haversack.archives.extract import ArchiveError, MemberInfo, extract_archive, list_members, volume_role
@@ -106,6 +107,7 @@ def _sync_members(session: Session, stats: UnpackStats, loc: Location, infos: li
         if (row.size, row.mtime_ns) != (info.size, info.mtime_ns):
             row.size, row.mtime_ns = info.size, info.mtime_ns
             row.quick_fp = row.file_id = row.error = None
+            _clear_failure(row)  # a changed nested archive deserves a fresh attempt
             changed_archives.append(row.id)
         row.archive_location_id = loc.id
         row.ext, row.kind = ext, kind_for_ext(ext)
@@ -168,7 +170,8 @@ def _unpack_one(
             session.commit()
     except Exception as exc:  # one bad archive (or one DB error) never stops the run
         session.rollback()
-        retryable = isinstance(exc, ArchiveError) and exc.retryable
+        # Anything that is not a verdict on the archive itself (locked DB, I/O trouble) is worth retrying.
+        retryable = exc.retryable if isinstance(exc, ArchiveError) else isinstance(exc, (OperationalError, OSError))
         _fail(session, stats, loc, str(exc) if isinstance(exc, ArchiveError) else f"{type(exc).__name__}: {exc}", retryable)
         return
     if depth < MAX_DEPTH:

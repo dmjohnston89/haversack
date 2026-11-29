@@ -718,3 +718,134 @@ def test_hasher_counts_members_without_archive_hash(env):
     session.commit()
     stats = hash_pending(session, cfg, mode="all")
     assert stats.members_unresolved >= 1
+
+
+# ---------------------------------------------------------------- review round 2
+
+
+def _split_env(tmp_path, names):
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=tmp_path / "root", kind="library", priority=50, extensions={"001", "002", "stl"})],
+        leftover_patterns=[], min_dup_size=0, min_free_bytes=0,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    sync_roots(session, cfg)
+    return cfg, engine, session
+
+
+def test_scan_of_split_set_counts_as_archive_and_retires_members(tmp_path):
+    root = tmp_path / "root"
+    make_tree(root, {"sets/x.7z.001": 40, "sets/x.7z.002": 30, "plain.stl": 5})
+    cfg, engine, session = _split_env(tmp_path, None)
+    try:
+        assert scan_root(session, cfg, "r").archives_touched == 2  # both volumes are part of a set
+        assert scan_root(session, cfg, "r").archives_touched == 0
+        first = session.scalars(select(Location).where(Location.rel_path == "sets/x.7z.001")).one()
+        session.add(Location(
+            root_id=first.root_id, rel_path=first.rel_path, member_path="m.stl", archive_location_id=first.id,
+            size=1, mtime_ns=1, ext="stl", kind="mesh",
+        ))
+        session.commit()
+        (root / "sets" / "x.7z.001").write_bytes(b"changed" * 10)
+        assert scan_root(session, cfg, "r").archives_touched == 1
+        assert session.scalars(select(Location).where(Location.member_path == "m.stl")).one().missing is True
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_later_volume_arriving_retriggers_retryable_failure(tmp_path):
+    root = tmp_path / "root"
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 3000, "b.stl": 2500})
+    arc = tmp_path / "vols" / "x.7z"
+    arc.parent.mkdir()
+    if NO_7Z:
+        pytest.skip("7zz not installed")
+    _sevenz(["a", "-v1k", "-mx0", str(arc), "."], src_dir)
+    vols = sorted(p.name for p in arc.parent.iterdir())
+    root.mkdir()
+    withheld = vols[1]
+    for v in vols:
+        if v != withheld:
+            shutil.copy(arc.parent / v, root / v)
+    exts = {v.rsplit(".", 1)[1] for v in vols}
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=root, kind="library", priority=50, extensions=exts)],
+        leftover_patterns=[], min_dup_size=0, min_free_bytes=0,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    try:
+        sync_roots(session, cfg)
+        scan_root(session, cfg, "r")
+        assert unpack_pending(session, cfg).failed == 1
+        first = session.scalars(select(Location).where(Location.rel_path == "x.7z.001")).one()
+        assert first.unpack_retryable
+        shutil.copy(arc.parent / withheld, root / withheld)
+        assert scan_root(session, cfg, "r").archives_touched == 1  # the arriving volume
+        stats = unpack_pending(session, cfg)
+        assert (stats.archives, stats.failed) == (1, 0)
+        assert sorted(m.member_path for m in _members(session)) == ["a.stl", "b.stl"]
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_transient_db_and_os_errors_are_retryable(env, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from haversack.archives import unpack as unpack_mod
+
+    cfg, session, _src = env({"a.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    real = unpack_mod._sync_members
+
+    def locked(*a, **k):
+        raise OperationalError("UPDATE", {}, Exception("database is locked"))
+
+    monkeypatch.setattr(unpack_mod, "_sync_members", locked)
+    assert unpack_pending(session, cfg).failed == 1
+    arc = session.scalars(select(Location).where(Location.member_path.is_(None))).one()
+    assert arc.unpack_retryable
+    monkeypatch.setattr(unpack_mod, "_sync_members", real)
+    assert unpack_pending(session, cfg).failed == 0
+    assert _members(session)
+
+
+def test_enospc_during_extraction_is_retryable(tmp_path, monkeypatch):
+    import errno
+
+    from haversack.archives import extract
+
+    src = _zip(tmp_path / "a.zip", {"a.stl": b"x" * 10})
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(extract, "_check_budget", lambda *a, **k: None)
+    monkeypatch.setattr(extract.zipfile.ZipFile, "open", full)
+    with pytest.raises(ArchiveError) as ei:
+        _extract(src, tmp_path / "cache" / "h")
+    assert ei.value.retryable
+    assert not (tmp_path / "cache" / "h.partial").exists()
+
+
+def test_changed_nested_archive_member_resets_unpack_failure(env):
+    bad_inner = b"PK\x03\x04 junk"
+    cfg, session, _src = env({"o.zip": _zip_bytes({"n.zip": bad_inner})})
+    unpack_pending(session, cfg)
+    child = session.scalars(select(Location).where(Location.member_path == "n.zip")).one()
+    assert child.unpack_error and not child.unpack_retryable
+    from haversack.archives import unpack as unpack_mod
+    from haversack.archives.extract import MemberInfo
+
+    unpack_mod._sync_members(
+        session, unpack_mod.UnpackStats(),
+        session.scalars(select(Location).where(Location.member_path.is_(None))).one(),
+        [MemberInfo("n.zip", child.size + 1, child.mtime_ns + 1)],
+    )
+    session.commit()
+    session.refresh(child)
+    assert child.unpack_error is None and child.unpack_attempted_at is None and not child.unpack_retryable

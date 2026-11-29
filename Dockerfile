@@ -31,6 +31,7 @@ ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_NO_CACHE=1 \
     PYTHONUNBUFFERED=1 \
+    LANG=C.UTF-8 \
     PATH="/app/.venv/bin:$PATH" \
     HAVERSACK_CONFIG=/data/haversack.toml \
     HAVERSACK_FRONTEND_DIST=/app/frontend/dist

@@ -162,8 +162,8 @@ def extract_archive(src: Path, dest: Path, *, max_bytes: int, min_free: int) -> 
         return result
     except BaseException as exc:
         shutil.rmtree(tmp, ignore_errors=True)
-        if isinstance(exc, OSError):
-            raise ArchiveError(f"{type(exc).__name__}: {exc}") from exc
+        if isinstance(exc, OSError):  # disk full, vanished volume ...: not the archive's fault
+            raise ArchiveError(f"{type(exc).__name__}: {exc}", retryable=True) from exc
         raise
 
 

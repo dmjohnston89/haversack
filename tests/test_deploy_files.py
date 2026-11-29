@@ -86,3 +86,7 @@ def test_image_installs_7zip_with_rar():
     assert "7zz i" in smoke and "grep -q Rar" in smoke
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "apt-get install -y 7zip" in ci
+
+
+def test_image_sets_utf8_locale():
+    assert "LANG=C.UTF-8" in (ROOT / "Dockerfile").read_text(encoding="utf-8")

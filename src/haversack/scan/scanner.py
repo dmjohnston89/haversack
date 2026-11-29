@@ -7,10 +7,15 @@ from datetime import datetime, timezone
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from haversack.archives.extract import volume_role
 from haversack.config import Config
 from haversack.db.models import Location, ScanRun, SourceRoot
 from haversack.kinds import kind_for_ext
 from haversack.sources.readonly import RootUnavailable, iter_entries, matches_any
+
+def rel_name(rel_path: str) -> str:
+    return rel_path.rsplit("/", 1)[-1]
+
 
 COMMIT_EVERY = 1000
 MAX_ERROR_LOG_LINES = 200
@@ -135,6 +140,8 @@ def scan_root(
             stats.seen += 1
             rel = entry.rel_path
             kind = kind_for_ext(entry.ext)
+            # parts of a split set (".7z.001", ".r00") are kind "other" but still start / retire unpacking
+            archive_like = kind == "archive" or volume_role(rel_name(entry.rel_path)) != "single"
             prio = _priority_for(rel, root_cfg.priority, overrides)
             leftover = matches_any(rel, config.leftover_patterns)
             row = existing.get(rel)
@@ -145,14 +152,14 @@ def scan_root(
                     priority=prio, first_seen=started, last_seen=started, missing=False,
                 ))
                 stats.new += 1
-                stats.archives_touched += kind == "archive"
+                stats.archives_touched += archive_like
             else:
                 lid, size, mtime, _missing, old_prio, old_left = row
                 seen_ids.add(lid)
                 values: dict = {"id": lid, "last_seen": started, "missing": False}
                 if size == entry.size and mtime == entry.mtime_ns:
                     stats.unchanged += 1
-                    if _missing and kind == "archive":  # came back: its members must be revived by an unpack
+                    if _missing and archive_like:  # came back: its members must be revived by an unpack
                         stats.archives_touched += 1
                 else:
                     values.update(
@@ -161,7 +168,7 @@ def scan_root(
                         unpack_error=None, unpack_retryable=False, unpack_attempted_at=None,
                     )
                     stats.changed += 1
-                    if kind == "archive":
+                    if archive_like:
                         stats.archives_touched += 1
                         stale_archive_paths.append(rel)
                 if old_prio != prio:
