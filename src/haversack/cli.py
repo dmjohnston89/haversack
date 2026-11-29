@@ -8,6 +8,7 @@ import typer
 
 from haversack import __version__
 from haversack.config import load_config
+from haversack.db.backup import backup_db
 from haversack.db.engine import init_db, session_factory
 from haversack.jobs.worker import run_worker
 from haversack.scan.hasher import hash_pending
@@ -47,6 +48,18 @@ def db_init(config: Path | None = typer.Option(None, "--config", help="Path to h
     engine = init_db(cfg)
     engine.dispose()
     typer.echo(str(cfg.db_path))
+
+
+@db_app.command("backup")
+def db_backup(config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml.")) -> None:
+    """Back up the database (online copy under data_dir/backups; keeps the newest 7)."""
+    cfg = load_config(config)
+    try:
+        path = backup_db(cfg)
+    except (FileNotFoundError, FileExistsError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(str(path))
 
 
 @app.command()
