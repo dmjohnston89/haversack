@@ -371,6 +371,12 @@ pattern = '\s*#\d+\s*$'
 
 [[rule]]
 kind = "normalize"
+name = "site-id-dash-number"
+op = 'site_id'
+pattern = '\s+-\s+\d{5,}$'
+
+[[rule]]
+kind = "normalize"
 name = "archive-suffix"
 op = 'archive_suffix'
 pattern = '(?:\.zip|\.rar|\.7z|_7z)$'

@@ -94,19 +94,19 @@ def sync_builtin_rules(session: Session) -> int:
     return added
 
 
-def _compile(rule: Rule, source: str) -> re.Pattern | None:
+def _compile(rule_id: int, payload: dict, source: str) -> re.Pattern:
     try:
         return re.compile(source, re.IGNORECASE)
     except re.error as exc:
-        log.warning("skipping rule %s (%s): invalid regex %r: %s", rule.id, (rule.payload or {}).get("name"), source, exc)
+        log.warning("skipping rule %s (%s): invalid regex %r: %s", rule_id, payload.get("name"), source, exc)
         raise
 
 
-def _token_entry(rule: Rule, payload: dict, source_key: str = "value") -> Entry:
+def _token_entry(rule_id: int, payload: dict, source_key: str = "value") -> Entry:
     value = payload[source_key]
-    regex = _compile(rule, value) if payload.get("match") == "regex" else None
+    regex = _compile(rule_id, payload, value) if payload.get("match") == "regex" else None
     return Entry(
-        rule_id=rule.id,
+        rule_id=rule_id,
         name=payload.get("name", ""),
         value=value if regex is not None else value.lower(),
         result=payload.get("result"),
@@ -116,45 +116,56 @@ def _token_entry(rule: Rule, payload: dict, source_key: str = "value") -> Entry:
 
 def active_rules(session: Session) -> RuleSet:
     """Compile every enabled rule. A malformed rule is skipped with a warning, never fatal."""
+    rows = session.scalars(select(Rule).where(Rule.enabled.is_(True)).order_by(Rule.id))
+    return _build_ruleset((r.id, r.kind, r.payload or {}) for r in rows)
+
+
+def ruleset_from_rules(rules: list[dict]) -> RuleSet:
+    """Compile flat rule dicts (as `load_builtin_rules` returns them) without a database.
+
+    Rules get the synthetic ids 1..n in list order, so the same input always gives the same ids.
+    """
+    return _build_ruleset((i, r["kind"], _payload(r)) for i, r in enumerate(rules, start=1))
+
+
+def _build_ruleset(rows) -> RuleSet:
     groups: dict[str, list] = {
         "noise": [], "bucket": [], "support": [], "scale": [], "edition": [],
         "part": [], "normalize": [], "alias": [], "path": [], "category": [],
     }
-    rules = session.scalars(select(Rule).where(Rule.enabled.is_(True)).order_by(Rule.id))
-    for rule in rules:
-        payload = rule.payload or {}
-        if rule.kind not in RULE_KINDS:
-            log.warning("skipping rule %s: unknown kind %r", rule.id, rule.kind)
+    for rule_id, kind, payload in rows:
+        if kind not in RULE_KINDS:
+            log.warning("skipping rule %s: unknown kind %r", rule_id, kind)
             continue
         try:
-            if rule.kind == "noise_token":
-                groups["bucket" if payload.get("role") == "bucket" else "noise"].append(_token_entry(rule, payload))
-            elif rule.kind == "variant_token":
+            if kind == "noise_token":
+                groups["bucket" if payload.get("role") == "bucket" else "noise"].append(_token_entry(rule_id, payload))
+            elif kind == "variant_token":
                 facet = payload.get("facet")
                 if facet not in ("support", "scale", "edition"):
-                    log.warning("skipping rule %s: unknown variant facet %r", rule.id, facet)
+                    log.warning("skipping rule %s: unknown variant facet %r", rule_id, facet)
                     continue
-                groups[facet].append(_token_entry(rule, payload))
-            elif rule.kind == "part_token":
+                groups[facet].append(_token_entry(rule_id, payload))
+            elif kind == "part_token":
                 groups["part"].append(
-                    Entry(rule.id, payload.get("name", ""), payload["token"].lower(), payload.get("part"))
+                    Entry(rule_id, payload.get("name", ""), payload["token"].lower(), payload.get("part"))
                 )
-            elif rule.kind == "normalize":
+            elif kind == "normalize":
                 pattern = payload.get("pattern")
-                regex = _compile(rule, pattern) if pattern else None
-                groups["normalize"].append(Entry(rule.id, payload.get("name", ""), payload["op"], None, regex))
-            elif rule.kind == "creator_alias":
-                kind = payload.get("pattern_type", "exact")
-                regex = _compile(rule, payload["pattern"]) if kind == "regex" else None
-                groups["alias"].append(AliasEntry(rule.id, payload["pattern"], kind, payload["creator"], regex))
-            elif rule.kind == "path_rule":
-                groups["path"].append(RawRule(rule.id, payload))
+                regex = _compile(rule_id, payload, pattern) if pattern else None
+                groups["normalize"].append(Entry(rule_id, payload.get("name", ""), payload["op"], None, regex))
+            elif kind == "creator_alias":
+                ptype = payload.get("pattern_type", "exact")
+                regex = _compile(rule_id, payload, payload["pattern"]) if ptype == "regex" else None
+                groups["alias"].append(AliasEntry(rule_id, payload["pattern"], ptype, payload["creator"], regex))
+            elif kind == "path_rule":
+                groups["path"].append(RawRule(rule_id, payload))
             else:
-                groups["category"].append(RawRule(rule.id, payload))
+                groups["category"].append(RawRule(rule_id, payload))
         except re.error:
             continue  # already logged by _compile
         except (KeyError, TypeError, AttributeError) as exc:
-            log.warning("skipping rule %s (%s): malformed payload: %r", rule.id, payload.get("name"), exc)
+            log.warning("skipping rule %s (%s): malformed payload: %r", rule_id, payload.get("name"), exc)
     return RuleSet(
         noise_tokens=tuple(groups["noise"]),
         bucket_tokens=tuple(groups["bucket"]),
