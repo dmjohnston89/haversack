@@ -17,6 +17,9 @@ _TS = sa.DateTime(timezone=True)
 
 
 def upgrade() -> None:
+    op.add_column('location', sa.Column('unpack_error', sa.Text(), nullable=True))
+    op.add_column('location', sa.Column('unpack_retryable', sa.Boolean(), nullable=False, server_default=sa.text('0')))
+    op.add_column('location', sa.Column('unpack_attempted_at', _TS, nullable=True))
     op.create_table(
         'creator',
         sa.Column('id', sa.Integer(), nullable=False),
@@ -165,6 +168,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_column('location', 'unpack_attempted_at')
+    op.drop_column('location', 'unpack_retryable')
+    op.drop_column('location', 'unpack_error')
     op.drop_table('correction')
     op.drop_table('inbox_batch')
     op.drop_index('ix_suggestion_model_status', table_name='suggestion')

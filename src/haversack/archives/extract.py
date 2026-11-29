@@ -26,14 +26,24 @@ _LINK_ATTR = re.compile(r"(?:^|\s)l[rwxsStT-]{9}(?:\s|$)")
 _LATER_PART_RAR = re.compile(r"\.part0*([2-9]|[1-9]\d+)\.rar$", re.I)
 _FIRST_PART_RAR = re.compile(r"\.part0*1\.rar$", re.I)
 _SPLIT_VOLUME = re.compile(r"\.(?:7z|zip|rar)\.(\d{3,})$", re.I)
+_OLD_RAR_VOLUME = re.compile(r"\.r\d{2,}$", re.I)  # name.r00, name.r01 ... follow name.rar
+_MISSING_VOLUME = re.compile(r"cannot find volume|missing volume|unexpected end of archive|next volume", re.I)
 
 
 class ArchiveError(Exception):
-    """Corrupt, password-protected or unreadable archive, or `7zz` is missing."""
+    """Corrupt, password-protected or unreadable archive, or `7zz` is missing.
+
+    `retryable` marks transient causes (no free space, `7zz` missing, a volume not there yet): the next
+    unpack run tries again. Everything else stays failed until the archive changes.
+    """
+
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class ArchiveTooLarge(ArchiveError):
-    """Extraction would exceed `max_bytes` or leave less than `min_free` bytes free."""
+    """Extraction would exceed `max_bytes` (permanent) or leave less than `min_free` bytes free (retryable)."""
 
 
 @dataclass(frozen=True)
@@ -61,14 +71,14 @@ class _Entry:
 
 def volume_role(name: str) -> str:
     """"first", "later" or "single": only a multi-part set's first volume is opened."""
-    if _LATER_PART_RAR.search(name):
+    if _LATER_PART_RAR.search(name) or _OLD_RAR_VOLUME.search(name):
         return "later"
     if _FIRST_PART_RAR.search(name):
         return "first"
     m = _SPLIT_VOLUME.search(name)
     if m:
         return "first" if int(m.group(1)) == 1 else "later"
-    return "single"
+    return "single"  # a plain name.rar is opened as is, whether or not name.r00 follows
 
 
 def _unsafe_reason(name: str) -> str | None:
@@ -77,9 +87,10 @@ def _unsafe_reason(name: str) -> str | None:
         return "invalid name"
     if n.startswith("/"):
         return "absolute path"
-    if _DRIVE.match(n):
+    parts = n.split("/")
+    if _DRIVE.match(n) or any(":" in part for part in parts):  # a mid-path "C:" would switch drives on Windows
         return "drive letter"
-    if ".." in n.split("/"):
+    if ".." in parts:
         return "path traversal"
     return None
 
@@ -128,7 +139,9 @@ def _check_budget(total: int, dest_parent: Path, max_bytes: int, min_free: int) 
         raise ArchiveTooLarge(f"archive too large: {total} bytes exceeds the limit of {max_bytes}")
     free = shutil.disk_usage(dest_parent).free
     if free - total < min_free:
-        raise ArchiveTooLarge(f"not enough free space: {free} bytes free, {total} needed, {min_free} must stay free")
+        raise ArchiveTooLarge(
+            f"not enough free space: {free} bytes free, {total} needed, {min_free} must stay free", retryable=True
+        )
 
 
 def extract_archive(src: Path, dest: Path, *, max_bytes: int, min_free: int) -> ExtractResult:
@@ -182,6 +195,8 @@ def _extract_zip(src: Path, tmp: Path, max_bytes: int, min_free: int) -> Extract
                 if not rel:
                     continue
                 target = tmp.joinpath(*rel.split("/"))
+                if not _inside(str(target), tmp_real):  # checked before anything is created
+                    raise ArchiveError(f"entry escapes the cache folder: {info.filename}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if not _inside(str(target.parent), tmp_real):
                     raise ArchiveError(f"entry escapes the cache folder: {info.filename}")
@@ -192,7 +207,9 @@ def _extract_zip(src: Path, tmp: Path, max_bytes: int, min_free: int) -> Extract
                             raise ArchiveTooLarge(f"archive too large: more than {max_bytes} bytes when unpacked")
                         w.write(chunk)
                 if shutil.disk_usage(tmp.parent).free < min_free:
-                    raise ArchiveTooLarge(f"not enough free space: below {min_free} bytes while unpacking")
+                    raise ArchiveTooLarge(
+                        f"not enough free space: below {min_free} bytes while unpacking", retryable=True
+                    )
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
         raise ArchiveError(f"cannot read zip: {type(exc).__name__}: {exc}") from exc
     members, _links = _walk(tmp)
@@ -259,13 +276,20 @@ def _tree_size(root: Path) -> int:
 
 
 def _list_7z(src: Path) -> list[_Entry]:
+    """Entries of the archive. Anything but a clean, fully understood listing is an error."""
     try:
         proc = _run_7zz(["l", "-slt", "-sccUTF-8", "--", str(src)])
     except FileNotFoundError as exc:
-        raise ArchiveError(f"{SEVENZIP} is not installed") from exc
-    if proc.returncode not in (0, 1):
-        raise ArchiveError(f"cannot list archive: {_tail(proc.stdout + proc.stderr)}")
-    return _parse_listing(proc.stdout)
+        raise ArchiveError(f"{SEVENZIP} is not installed", retryable=True) from exc
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if proc.returncode != 0:
+        raise ArchiveError(f"cannot list archive: {_tail(output)}", retryable=bool(_MISSING_VOLUME.search(output)))
+    if "----------" not in (proc.stdout or "").splitlines():
+        raise ArchiveError("cannot list archive: unrecognised 7zz output")
+    entries = _parse_listing(proc.stdout)
+    if not entries:
+        raise ArchiveError("cannot list archive: no entries")
+    return entries
 
 
 def _extract_7z(src: Path, tmp: Path, max_bytes: int, min_free: int) -> ExtractResult:
@@ -277,12 +301,10 @@ def _extract_7z(src: Path, tmp: Path, max_bytes: int, min_free: int) -> ExtractR
             raise ArchiveError(f"unsafe path in archive ({reason}): {e.path}")
     if any(e.encrypted for e in entries):
         raise ArchiveError("password protected archive")
-    link_paths = []
-    for e in entries:
-        if e.is_link:
-            result.skipped.append((e.path, "symlink or link member"))
-            link_paths.append(_normalise(e.path))
-    _check_budget(sum(e.size for e in entries if not e.is_dir and not e.is_link), tmp.parent, max_bytes, min_free)
+    if any(e.is_link for e in entries):  # not left to 7-Zip's own link handling
+        raise ArchiveError("archive contains links")
+    listed = {_normalise(e.path) for e in entries if not e.is_dir}
+    _check_budget(sum(e.size for e in entries if not e.is_dir), tmp.parent, max_bytes, min_free)
 
     with tempfile.TemporaryFile() as log:
         try:
@@ -291,7 +313,7 @@ def _extract_7z(src: Path, tmp: Path, max_bytes: int, min_free: int) -> ExtractR
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             )
         except FileNotFoundError as exc:
-            raise ArchiveError(f"{SEVENZIP} is not installed") from exc
+            raise ArchiveError(f"{SEVENZIP} is not installed", retryable=True) from exc
         try:
             while True:
                 try:
@@ -301,26 +323,26 @@ def _extract_7z(src: Path, tmp: Path, max_bytes: int, min_free: int) -> ExtractR
                     if _tree_size(tmp) > max_bytes:
                         raise ArchiveTooLarge(f"archive too large: more than {max_bytes} bytes when unpacked")
                     if shutil.disk_usage(tmp.parent).free < min_free:
-                        raise ArchiveTooLarge(f"not enough free space: below {min_free} bytes while unpacking")
+                        raise ArchiveTooLarge(
+                            f"not enough free space: below {min_free} bytes while unpacking", retryable=True
+                        )
         except BaseException:
             proc.kill()
             proc.wait()
             raise
         if proc.returncode != 0:
             log.seek(0)
-            raise ArchiveError(f"7zz failed ({proc.returncode}): {_tail(log.read().decode('utf-8', 'replace'))}")
+            output = log.read().decode("utf-8", "replace")
+            raise ArchiveError(
+                f"7zz failed ({proc.returncode}): {_tail(output)}", retryable=bool(_MISSING_VOLUME.search(output))
+            )
 
-    tmp_real = os.path.realpath(tmp)
-    for rel in link_paths:  # listed links are never kept, even when 7zz extracted them as files
-        p = tmp.joinpath(*rel.split("/")) if rel else None
-        if p is not None and os.path.lexists(p) and _inside(str(p.parent), tmp_real) and not p.is_dir():
-            p.unlink()
     members, links = _walk(tmp)
-    for rel in links:  # symlinks never survive, wherever they point
-        os.unlink(tmp.joinpath(*rel.split("/")))
-        if all(rel != _normalise(s) for s, _ in result.skipped):
-            result.skipped.append((rel, "symlink or link member"))
-    members, _ = _walk(tmp)
+    if links:  # the listing had no links, so a symlink here is not expected
+        raise ArchiveError("archive contains links")
+    extra = sorted(m.member_path for m in members if m.member_path not in listed)
+    if extra:
+        raise ArchiveError(f"extracted files not in the listing: {extra[0]}")
     result.members = members
     result.bytes_written = sum(m.size for m in members)
     if result.bytes_written > max_bytes:

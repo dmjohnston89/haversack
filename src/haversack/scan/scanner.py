@@ -109,19 +109,25 @@ def scan_root(
     # Reconciled rows wait here until the commit point, so no write transaction stays open while walking.
     new_rows: list[Location] = []
     updates: list[dict] = []
-    changed_archive_ids: list[int] = []  # their unpacked members are stale until the next unpack
+    stale_archive_paths: list[str] = []  # rel_paths whose unpacked members are stale until the next unpack
+
+    def retire_members(rel_paths: list[str]) -> None:
+        """Mark every member row (nested ones included) under these archive paths missing."""
+        if rel_paths:
+            session.execute(
+                update(Location)
+                .where(Location.root_id == root_id, Location.rel_path.in_(rel_paths), Location.member_path.is_not(None))
+                .values(missing=True)
+            )
 
     def write_pending() -> None:
         session.add_all(new_rows)
         if updates:
             session.execute(update(Location), updates)  # executemany, by primary key
-        if changed_archive_ids:
-            session.execute(
-                update(Location).where(Location.archive_location_id.in_(changed_archive_ids)).values(missing=True)
-            )
+        retire_members(stale_archive_paths)
         new_rows.clear()
         updates.clear()
-        changed_archive_ids.clear()
+        stale_archive_paths.clear()
 
     status = "failed"
     try:
@@ -146,15 +152,18 @@ def scan_root(
                 values: dict = {"id": lid, "last_seen": started, "missing": False}
                 if size == entry.size and mtime == entry.mtime_ns:
                     stats.unchanged += 1
+                    if _missing and kind == "archive":  # came back: its members must be revived by an unpack
+                        stats.archives_touched += 1
                 else:
                     values.update(
                         size=entry.size, mtime_ns=entry.mtime_ns, ext=entry.ext, kind=kind,
                         quick_fp=None, file_id=None, error=None,
+                        unpack_error=None, unpack_retryable=False, unpack_attempted_at=None,
                     )
                     stats.changed += 1
                     if kind == "archive":
                         stats.archives_touched += 1
-                        changed_archive_ids.append(lid)
+                        stale_archive_paths.append(rel)
                 if old_prio != prio:
                     values["priority"] = prio
                 if old_left != leftover:
@@ -172,9 +181,11 @@ def scan_root(
             lid for rel, (lid, _s, _m, missing, _p, _l) in existing.items()
             if lid not in seen_ids and not missing and not _under_errored(rel, error_paths)
         ]
+        rel_by_id = {v[0]: rel for rel, v in existing.items()}
         for i in range(0, len(to_mark), _MISSING_CHUNK):
             chunk = to_mark[i : i + _MISSING_CHUNK]
             session.execute(update(Location).where(Location.id.in_(chunk)).values(missing=True))
+            retire_members([rel_by_id[lid] for lid in chunk])
         stats.missing = len(to_mark)
         status = "ok"
     except RootUnavailable:

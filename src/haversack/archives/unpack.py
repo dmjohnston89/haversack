@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from sqlalchemy import not_, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from haversack.archives.extract import ArchiveError, MemberInfo, extract_archive, list_members, volume_role
@@ -22,7 +22,7 @@ from haversack.db.models import File, Location, SourceRoot
 from haversack.kinds import kind_for_ext
 from haversack.scan.hashing import full_hash
 
-ERROR_PREFIX = "unpack: "
+_RETRY_OK = or_(Location.unpack_error.is_(None), Location.unpack_retryable.is_(True))
 MAX_DEPTH = 1  # archives nested in an archive's members are unpacked; theirs are only recorded
 
 
@@ -36,10 +36,19 @@ class UnpackStats:
     covered: int = 0  # later volumes of multi-part sets, opened through their first volume
 
 
-def _fail(session: Session, stats: UnpackStats, loc: Location, message: str) -> None:
-    loc.error = ERROR_PREFIX + message
+def _fail(session: Session, stats: UnpackStats, loc: Location, message: str, retryable: bool = False) -> None:
+    """Record why `loc` could not be unpacked, apart from `error` (the hasher resets that one)."""
+    loc.unpack_error = message
+    loc.unpack_retryable = retryable
+    loc.unpack_attempted_at = datetime.now(timezone.utc)
     stats.failed += 1
     session.commit()
+
+
+def _clear_failure(loc: Location) -> None:
+    loc.unpack_error = None
+    loc.unpack_retryable = False
+    loc.unpack_attempted_at = None
 
 
 def _ensure_hash(session: Session, stats: UnpackStats, loc: Location, path: Path) -> File | None:
@@ -49,7 +58,7 @@ def _ensure_hash(session: Session, stats: UnpackStats, loc: Location, path: Path
     try:
         digest = full_hash(path)
     except OSError as exc:
-        _fail(session, stats, loc, f"cannot read archive: {type(exc).__name__}: {exc}")
+        _fail(session, stats, loc, f"cannot read archive: {type(exc).__name__}: {exc}", retryable=True)
         return None
     f = session.scalars(select(File).where(File.hash == digest)).first()
     if f is None:
@@ -125,40 +134,43 @@ def _has_members(session: Session, loc: Location) -> bool:
 def _unpack_one(
     session: Session, config: Config, stats: UnpackStats, loc: Location, path: Path, depth: int
 ) -> None:
-    name = (loc.member_path or loc.rel_path).rsplit("/", 1)[-1]
-    if volume_role(name) == "later":
+    if volume_role((loc.member_path or loc.rel_path).rsplit("/", 1)[-1]) == "later":
         stats.covered += 1
         return
     file = _ensure_hash(session, stats, loc, path)
     if file is None:
         return
     dest = cache_dir(config, file.hash)
-    if not (dest.exists() and _has_members(session, loc)):
-        try:
+    try:
+        if not (dest.exists() and _has_members(session, loc)):
+            extracted = None
             if dest.exists():  # already extracted for another Location (or an interrupted run)
                 infos = list_members(dest)
             else:
-                result = extract_archive(
+                extracted = extract_archive(
                     path, dest, max_bytes=config.max_unpack_bytes, min_free=config.min_free_bytes
                 )
-                infos = result.members
+                infos = extracted.members
+            _sync_members(session, stats, loc, infos)
+            _clear_failure(loc)
+            session.commit()
+            if extracted is not None:  # counted once the rows are safely committed
                 stats.archives += 1
-                stats.bytes_written += result.bytes_written
-                stats.skipped += len(result.skipped)
-        except Exception as exc:  # one bad archive never stops the run
-            message = str(exc) if isinstance(exc, ArchiveError) else f"{type(exc).__name__}: {exc}"
-            _fail(session, stats, loc, message)
-            return
-        loc.error = None
-        _sync_members(session, stats, loc, infos)
-        session.commit()
-    else:  # already unpacked: just keep inherited attributes current
-        session.execute(
-            update(Location)
-            .where(Location.archive_location_id == loc.id)
-            .values(is_leftover=loc.is_leftover, priority=loc.priority)
-        )
-        session.commit()
+                stats.bytes_written += extracted.bytes_written
+                stats.skipped += len(extracted.skipped)
+        else:  # already unpacked: just keep inherited attributes current
+            session.execute(
+                update(Location)
+                .where(Location.archive_location_id == loc.id)
+                .values(is_leftover=loc.is_leftover, priority=loc.priority)
+            )
+            _clear_failure(loc)
+            session.commit()
+    except Exception as exc:  # one bad archive (or one DB error) never stops the run
+        session.rollback()
+        retryable = isinstance(exc, ArchiveError) and exc.retryable
+        _fail(session, stats, loc, str(exc) if isinstance(exc, ArchiveError) else f"{type(exc).__name__}: {exc}", retryable)
+        return
     if depth < MAX_DEPTH:
         children = session.scalars(
             select(Location)
@@ -166,7 +178,7 @@ def _unpack_one(
                 Location.archive_location_id == loc.id,
                 Location.kind == "archive",
                 Location.missing.is_(False),
-                or_(Location.error.is_(None), not_(Location.error.like(ERROR_PREFIX + "%"))),
+                _RETRY_OK,
             )
             .order_by(Location.id)
         ).all()
@@ -181,20 +193,23 @@ def unpack_pending(
 ) -> UnpackStats:
     stats = UnpackStats()
     root_paths = {r.id: r.path for r in session.scalars(select(SourceRoot).where(SourceRoot.enabled.is_(True)))}
-    ids = list(
-        session.scalars(
-            select(Location.id)
-            .join(SourceRoot, SourceRoot.id == Location.root_id)
-            .where(
-                Location.kind == "archive",
-                Location.member_path.is_(None),
-                Location.missing.is_(False),
-                SourceRoot.enabled.is_(True),
-                or_(Location.error.is_(None), not_(Location.error.like(ERROR_PREFIX + "%"))),
-            )
-            .order_by(Location.id)
+    # Archives by kind, plus split-volume parts by name (".001" and ".r00" map to kind "other").
+    rows = session.execute(
+        select(Location.id, Location.kind, Location.rel_path)
+        .join(SourceRoot, SourceRoot.id == Location.root_id)
+        .where(
+            or_(Location.kind == "archive", Location.rel_path.like("%.___"), Location.rel_path.like("%.r__")),
+            Location.member_path.is_(None),
+            Location.missing.is_(False),
+            SourceRoot.enabled.is_(True),
+            _RETRY_OK,
         )
-    )
+        .order_by(Location.id)
+    ).all()
+    ids = [
+        lid for lid, kind, rel in rows
+        if kind == "archive" or volume_role(rel.rsplit("/", 1)[-1]) in ("first", "later")
+    ]
     for loc_id in ids:
         loc = session.get(Location, loc_id)
         root_path = root_paths.get(loc.root_id) if loc is not None else None

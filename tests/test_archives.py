@@ -360,7 +360,7 @@ def test_bad_archive_recorded_and_job_continues(env):
     stats = unpack_pending(session, cfg)
     assert (stats.archives, stats.failed) == (1, 1)
     bad = session.scalars(select(Location).where(Location.rel_path == "a_bad.zip")).one()
-    assert bad.error and bad.error.startswith("unpack:")
+    assert bad.unpack_error and not bad.unpack_retryable and bad.unpack_attempted_at is not None and bad.error is None
     assert [m.rel_path for m in _members(session)] == ["b_good.zip"]
     assert unpack_pending(session, cfg).failed == 0  # recorded failures are not retried every run
 
@@ -369,7 +369,8 @@ def test_too_large_archive_marked_failed(env):
     cfg, session, _src = env({"a.zip": _zip_bytes({"one.stl": b"1" * 500})}, max_unpack_bytes=100)
     stats = unpack_pending(session, cfg)
     assert stats.failed == 1 and stats.archives == 0
-    assert "too large" in session.scalars(select(Location)).one().error.lower()
+    loc = session.scalars(select(Location)).one()
+    assert "too large" in loc.unpack_error.lower() and not loc.unpack_retryable
     assert _cache_dirs(cfg) == []
 
 
@@ -377,7 +378,7 @@ def test_later_volumes_covered_not_extracted(env):
     cfg, session, _src = env({"set.part2.rar": b"Rar!" + b"\x00" * 20, "set.part3.rar": b"Rar!" + b"\x00" * 20})
     stats = unpack_pending(session, cfg)
     assert (stats.archives, stats.failed, stats.covered) == (0, 0, 2)
-    assert all(loc.error is None for loc in session.scalars(select(Location)))
+    assert all(loc.unpack_error is None for loc in session.scalars(select(Location)))
 
 
 def test_changed_archive_marks_old_members_missing(env, tmp_path):
@@ -456,3 +457,264 @@ def test_config_unpack_limits(tmp_path):
     f.write_text('data_dir = "data"\nmax_unpack_bytes = 5\nmin_free_bytes = 7\n', encoding="utf-8")
     cfg = load_config(f)
     assert (cfg.max_unpack_bytes, cfg.min_free_bytes) == (5, 7)
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_unpack_failure_survives_hashing(env):
+    cfg, session, _src = env({"bad.zip": b"PK\x03\x04 junk", "good.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    unpack_pending(session, cfg)
+    hash_pending(session, cfg, mode="all")
+    session.expire_all()
+    bad = session.scalars(select(Location).where(Location.rel_path == "bad.zip")).one()
+    assert bad.unpack_error and bad.file_id is not None
+    assert unpack_pending(session, cfg).failed == 0  # not retried by accident
+
+
+def _fake_listing(monkeypatch, listing, rc=0):
+    from haversack.archives import extract
+
+    monkeypatch.setattr(
+        extract, "_run_7zz", lambda args, **kw: subprocess.CompletedProcess(args, rc, stdout=listing, stderr="")
+    )
+
+    def no_extract(*a, **k):
+        raise AssertionError("7zz x must not run")
+
+    monkeypatch.setattr(extract.subprocess, "Popen", no_extract)
+
+
+@pytest.mark.parametrize("listing,rc", [
+    ("Path = x.7z\nType = 7z\n", 0),  # no separator
+    ("Path = x.7z\n\n----------\n", 0),  # no entries
+    ("Path = x.7z\n\n----------\nPath = a.stl\nSize = 3\n\n", 1),  # exit code 1
+    ("Path = x.7z\n\n----------\nPath = a.stl\nSize = 3\n\n", 2),
+])
+def test_7z_unusable_listing_never_extracts(tmp_path, monkeypatch, listing, rc):
+    _fake_listing(monkeypatch, listing, rc)
+    with pytest.raises(ArchiveError):
+        _extract(tmp_path / "x.7z", tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h").exists() and not (tmp_path / "cache" / "h.partial").exists()
+
+
+@pytest.mark.parametrize("extra", ["Symbolic Link = a.stl", "Hard Link = a.stl", "Attributes = A lrwxrwxrwx"])
+def test_7z_links_reject_archive(tmp_path, monkeypatch, extra):
+    _fake_listing(
+        monkeypatch, f"Path = x.7z\n\n----------\nPath = a.stl\nSize = 3\n\nPath = l.stl\nSize = 1\n{extra}\n\n"
+    )
+    with pytest.raises(ArchiveError, match="archive contains links"):
+        _extract(tmp_path / "x.7z", tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h.partial").exists()
+
+
+def test_7z_extra_files_rejected(tmp_path, monkeypatch):
+    from haversack.archives import extract
+
+    monkeypatch.setattr(
+        extract, "_run_7zz",
+        lambda args, **kw: subprocess.CompletedProcess(
+            args, 0, stdout="Path = x.7z\n\n----------\nPath = a.stl\nSize = 3\nFolder = -\n\n", stderr=""
+        ),
+    )
+
+    class FakePopen:
+        def __init__(self, args, **kw):
+            out = Path(next(a for a in args if a.startswith("-o"))[2:])
+            (out / "a.stl").write_bytes(b"abc")
+            (out / "unlisted.stl").write_bytes(b"zzz")
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(extract.subprocess, "Popen", FakePopen)
+    with pytest.raises(ArchiveError, match="not in the listing"):
+        _extract(tmp_path / "x.7z", tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h").exists() and not (tmp_path / "cache" / "h.partial").exists()
+
+
+def test_zip_mid_path_drive_rejected_before_mkdir(tmp_path):
+    src = tmp_path / "evil.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("ok.stl", b"ok")
+        zf.writestr("a/C:/evil/x.stl", b"x")
+        zf.writestr("b/D:evil.stl", b"x")
+    res = _extract(src, tmp_path / "cache" / "h")
+    assert [m.member_path for m in res.members] == ["ok.stl"]
+    assert {n for n, _ in res.skipped} == {"a/C:/evil/x.stl", "b/D:evil.stl"}
+    assert all("drive" in why for _, why in res.skipped)
+    assert sorted(p.name for p in (tmp_path / "cache" / "h").iterdir()) == ["ok.stl"]
+
+
+def test_scan_marks_members_missing_when_archive_deleted_or_changed(env):
+    inner = _zip_bytes({"deep.stl": b"d" * 40})
+    cfg, session, src = env({
+        "a.zip": _zip_bytes({"top.stl": b"t" * 40, "n.zip": inner}),
+        "b.zip": _zip_bytes({"x.stl": b"x" * 40}),
+    })
+    unpack_pending(session, cfg)
+    assert len(_members(session)) == 4 and not any(m.missing for m in _members(session))
+    (src / "a.zip").unlink()
+    scan_root(session, cfg, "r")
+    session.expire_all()
+    state = {(m.rel_path, m.member_path): m.missing for m in _members(session)}
+    assert state[("a.zip", "top.stl")] and state[("a.zip", "n.zip")] and state[("a.zip", "n.zip/deep.stl")]
+    assert state[("b.zip", "x.stl")] is False
+    # a changed archive retires its old members until it is unpacked again
+    (src / "b.zip").write_bytes(_zip_bytes({"y.stl": b"y" * 45}))
+    scan_root(session, cfg, "r")
+    session.expire_all()
+    assert {m.member_path: m.missing for m in _members(session) if m.rel_path == "b.zip"} == {"x.stl": True}
+    unpack_pending(session, cfg)
+    session.expire_all()
+    got = {m.member_path: m.missing for m in _members(session) if m.rel_path == "b.zip"}
+    assert got == {"x.stl": True, "y.stl": False}
+
+
+def test_deleted_archive_that_returns_is_unpacked_again(env):
+    cfg, session, src = env({"a.zip": _zip_bytes({"top.stl": b"t" * 40})})
+    unpack_pending(session, cfg)
+    data = (src / "a.zip").read_bytes()
+    stamp = (src / "a.zip").stat().st_mtime_ns
+    (src / "a.zip").unlink()
+    scan_root(session, cfg, "r")
+    (src / "a.zip").write_bytes(data)
+    os.utime(src / "a.zip", ns=(stamp, stamp))
+    stats = scan_root(session, cfg, "r")
+    assert stats.archives_touched == 1
+    unpack_pending(session, cfg)
+    session.expire_all()
+    assert [m.missing for m in _members(session)] == [False]
+
+
+def test_volume_role_names():
+    assert volume_role("a.zip.001") == "first" and volume_role("a.zip.002") == "later"
+    assert volume_role("a.r00") == "later" and volume_role("a.R17") == "later"
+    assert volume_role("a.rar") == "single"
+
+
+@needs_7z
+def test_split_volumes_unpacked_from_first_only(tmp_path):
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 3000, "b.stl": 2500})
+    arc = tmp_path / "root" / "sets" / "x.7z"
+    arc.parent.mkdir(parents=True)
+    _sevenz(["a", "-v1k", "-mx0", str(arc), "."], src_dir)
+    vols = sorted(p.name for p in arc.parent.iterdir())
+    exts = {v.rsplit(".", 1)[1] for v in vols}
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=tmp_path / "root", kind="library", priority=50, extensions=exts)],
+        leftover_patterns=[], min_dup_size=0, min_free_bytes=0,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    try:
+        sync_roots(session, cfg)
+        scan_root(session, cfg, "r")
+        assert all(loc.kind == "other" for loc in session.scalars(select(Location)))
+        stats = unpack_pending(session, cfg)
+        assert (stats.archives, stats.failed, stats.covered) == (1, 0, len(vols) - 1)
+        assert sorted(m.member_path for m in _members(session)) == ["a.stl", "b.stl"]
+        assert {m.rel_path for m in _members(session)} == {"sets/x.7z.001"}
+        assert unpack_pending(session, cfg).archives == 0
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@needs_7z
+def test_missing_volume_is_retryable(tmp_path):
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 3000, "b.stl": 2500})
+    arc = tmp_path / "vols" / "x.7z"
+    arc.parent.mkdir()
+    _sevenz(["a", "-v1k", "-mx0", str(arc), "."], src_dir)
+    (arc.parent / "x.7z.002").unlink()
+    with pytest.raises(ArchiveError) as ei:
+        _extract(arc.parent / "x.7z.001", tmp_path / "cache" / "h")
+    assert ei.value.retryable
+
+
+def test_transient_failures_retry_permanent_do_not(env, monkeypatch):
+    from haversack.archives import unpack as unpack_mod
+
+    cfg, session, _src = env({
+        "a_free.zip": _zip_bytes({"one.stl": b"1" * 50}),
+        "b_perm.zip": _zip_bytes({"two.stl": b"2" * 50}),
+    })
+    real = unpack_mod.extract_archive
+    calls = []
+
+    def flaky(path, dest, **kw):
+        calls.append(path.name)
+        if path.name == "a_free.zip":
+            raise ArchiveError("not enough free space", retryable=True)
+        if path.name == "b_perm.zip":
+            raise ArchiveError("corrupt thing")
+        return real(path, dest, **kw)
+
+    monkeypatch.setattr(unpack_mod, "extract_archive", flaky)
+    assert unpack_pending(session, cfg).failed == 2
+    rows = {loc.rel_path: loc for loc in session.scalars(select(Location))}
+    assert rows["a_free.zip"].unpack_retryable and not rows["b_perm.zip"].unpack_retryable
+    calls.clear()
+    assert unpack_pending(session, cfg).failed == 1
+    assert calls == ["a_free.zip"]  # only the transient failure is retried
+    monkeypatch.setattr(unpack_mod, "extract_archive", real)
+    assert unpack_pending(session, cfg).archives == 1
+    session.expire_all()
+    a = session.scalars(select(Location).where(Location.rel_path == "a_free.zip", Location.member_path.is_(None))).one()
+    assert a.unpack_error is None and not a.unpack_retryable
+
+
+def test_free_space_and_missing_7zz_are_retryable(tmp_path, monkeypatch):
+    src = _zip(tmp_path / "a.zip", {"a.stl": b"x" * 10})
+    with pytest.raises(ArchiveTooLarge) as ei:
+        _extract(src, tmp_path / "c1" / "h", min_free=10**18)
+    assert ei.value.retryable
+    with pytest.raises(ArchiveTooLarge) as ei:
+        _extract(src, tmp_path / "c2" / "h", max_bytes=1)
+    assert not ei.value.retryable
+    monkeypatch.setattr("haversack.archives.extract.SEVENZIP", "7zz-does-not-exist")
+    arc = tmp_path / "x.7z"
+    arc.write_bytes(b"7z" * 20)
+    with pytest.raises(ArchiveError) as ei:
+        _extract(arc, tmp_path / "c3" / "h")
+    assert ei.value.retryable
+
+
+def test_db_error_while_syncing_fails_only_that_archive(env, monkeypatch):
+    from haversack.archives import unpack as unpack_mod
+
+    cfg, session, _src = env({
+        "a.zip": _zip_bytes({"one.stl": b"1" * 50}),
+        "b.zip": _zip_bytes({"two.stl": b"2" * 50}),
+    })
+    real = unpack_mod._sync_members
+    state = {"n": 0}
+
+    def boom(session_, stats, loc, infos):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise RuntimeError("db exploded")
+        return real(session_, stats, loc, infos)
+
+    monkeypatch.setattr(unpack_mod, "_sync_members", boom)
+    stats = unpack_pending(session, cfg)
+    assert stats.failed == 1
+    rows = {loc.rel_path: loc for loc in session.scalars(select(Location).where(Location.member_path.is_(None)))}
+    assert "db exploded" in rows["a.zip"].unpack_error and rows["b.zip"].unpack_error is None
+    assert [m.rel_path for m in _members(session)] == ["b.zip"]
+
+
+def test_hasher_counts_members_without_archive_hash(env):
+    cfg, session, _src = env({"a.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    unpack_pending(session, cfg)
+    arc = session.scalars(select(Location).where(Location.member_path.is_(None))).one()
+    arc.file_id = None
+    session.commit()
+    stats = hash_pending(session, cfg, mode="all")
+    assert stats.members_unresolved >= 1

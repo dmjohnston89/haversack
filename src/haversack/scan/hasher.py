@@ -11,6 +11,7 @@ Source files are read only through `quick_fp` / `full_hash` (both use `open_ro`)
 (`member_path` set) are read the same way from `<data_dir>/cache/archives/<archive hash>/`.
 """
 
+import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ from haversack.config import Config
 from haversack.db.models import File, Location, SourceRoot
 from haversack.scan.hashing import CHUNK, full_hash, quick_fp
 
+logger = logging.getLogger("haversack.hasher")
 COMMIT_EVERY_FILES = 200
 COMMIT_EVERY_BYTES = 1 << 30
 _QUICK_READ_MAX = 2 * CHUNK
@@ -36,6 +38,7 @@ class HashStats:
     files_created: int = 0
     bytes_read: int = 0
     errors: int = 0
+    members_unresolved: int = 0  # archive members whose archive has no hash yet, so no cache path
 
 
 def _eligible(*extra):
@@ -56,7 +59,7 @@ def _error(exc: OSError) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def hash_pending(
+def _hash_pending(
     session: Session,
     config: Config,
     mode: Literal["candidates", "all"] = "candidates",
@@ -64,6 +67,7 @@ def hash_pending(
     should_stop: Callable[[], bool] = lambda: False,
 ) -> HashStats:
     stats = HashStats()
+    unresolved: set[int] = set()  # archive members skipped because their archive has no hash
     # Results read from sources but not yet written: (location, quick_fp, digest, error).
     batch: list[tuple[Location, str | None, str | None, str | None]] = []
     pending_bytes = 0
@@ -131,6 +135,9 @@ def hash_pending(
                 cached = member_cache_path(session, config, loc)
                 if cached is not None:
                     yield loc, cached
+                else:
+                    unresolved.add(loc.id)
+                    stats.members_unresolved = len(unresolved)
                 continue
             root_path = root_paths.get(loc.root_id)
             if root_path is None:  # root added after this run started; next run picks it up
@@ -195,4 +202,17 @@ def hash_pending(
     # Phase 3: everything else.
     if mode == "all":
         full_hash_all(ids_where(Location.file_id.is_(None)))
+    return stats
+
+
+def hash_pending(
+    session: Session,
+    config: Config,
+    mode: Literal["candidates", "all"] = "candidates",
+    progress: Callable[[HashStats], None] | None = None,
+    should_stop: Callable[[], bool] = lambda: False,
+) -> HashStats:
+    stats = _hash_pending(session, config, mode, progress, should_stop)
+    if stats.members_unresolved:
+        logger.warning("%d archive member(s) skipped: their archive has no hash yet", stats.members_unresolved)
     return stats

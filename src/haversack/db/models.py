@@ -61,6 +61,10 @@ class Location(Base):
     last_seen: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     missing: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text)
+    # Unpack outcome of an archive Location; kept apart from `error` because hashing resets that one.
+    unpack_error: Mapped[str | None] = mapped_column(Text)
+    unpack_retryable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    unpack_attempted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     __table_args__ = (
         # SQLite treats NULLs as distinct, so COALESCE member_path to make (root, path, NULL) unique.
