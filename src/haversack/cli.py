@@ -236,6 +236,82 @@ def inbox_stats_cmd(
         typer.echo(_table(["fixed_field", "models"], [[k, v] for k, v in s.fixed_by_field.items()]))
 
 
+def _reviewed_blockers(session) -> str | None:
+    """Why the inbox may not be reset (something was reviewed), or None."""
+    from sqlalchemy import func, select
+
+    from haversack.db.models import Correction, InboxBatch, Model
+
+    reviewed = session.scalar(select(func.count()).select_from(Model).where(Model.status != "candidate"))
+    corrections = session.scalar(select(func.count()).select_from(Correction))
+    batches = session.scalar(select(func.count()).select_from(InboxBatch))
+    if reviewed or corrections or batches:
+        return (
+            f"Refusing to reset: the inbox has been reviewed ({reviewed} accepted or ignored model(s), "
+            f"{corrections} correction(s), {batches} action batch(es)). Nothing was changed."
+        )
+    return None
+
+
+def _refuse(message: str) -> None:
+    typer.echo(message, err=True)
+    raise typer.Exit(1)
+
+
+@inbox_app.command("reset")
+def inbox_reset_cmd(
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Delete all candidate models and queue a full regroup; refuses once anything was reviewed."""
+    import sqlite3
+
+    from sqlalchemy import delete, select
+
+    from haversack.db.models import Job, Model, Suggestion, Variant, VariantFile
+    from haversack.jobs.queue import ACTIVE, enqueue
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            busy = session.scalars(
+                select(Job.kind).where(Job.kind.in_(("group", "unpack")), Job.status.in_(ACTIVE)).limit(1)
+            ).first()
+            if busy:
+                _refuse(f"Refusing to reset: a {busy} job is queued or running. Stop the worker or wait for it "
+                        "to finish. Nothing was changed.")
+            blocker = _reviewed_blockers(session)  # fast fail; re-checked under the write lock below
+            if blocker:
+                _refuse(blocker)
+            try:
+                path = backup_db(cfg)
+            except (OSError, sqlite3.Error) as exc:
+                _refuse(f"Backup failed, nothing was changed: {type(exc).__name__}: {exc}")
+            typer.echo(f"Backup: {path}")
+            session.rollback()
+            conn = session.connection()
+            if not conn.connection.dbapi_connection.in_transaction:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")  # same as the inbox actions: hold the write lock
+            blocker = _reviewed_blockers(session)
+            busy = session.scalars(
+                select(Job.kind).where(Job.kind.in_(("group", "unpack")), Job.status.in_(ACTIVE)).limit(1)
+            ).first()
+            if blocker or busy:
+                session.rollback()
+                _refuse(blocker or f"Refusing to reset: a {busy} job is queued or running. Nothing was changed.")
+            candidates = select(Model.id).where(Model.status == "candidate")
+            variants = select(Variant.id).where(Variant.model_id.in_(candidates))
+            session.execute(delete(Suggestion).where(Suggestion.model_id.in_(candidates)))
+            session.execute(delete(VariantFile).where(VariantFile.variant_id.in_(variants)))
+            session.execute(delete(Variant).where(Variant.model_id.in_(candidates)))
+            removed = session.execute(delete(Model).where(Model.status == "candidate")).rowcount
+            session.commit()
+            enqueue(session, "group", {})
+            typer.echo(f"Deleted {removed} candidate model(s); queued a full group job.")
+    finally:
+        engine.dispose()
+
+
 @reference_app.command("import")
 def reference_import(
     src: Path = typer.Argument(..., help="Folder containing inventory.csv (and dups.json)."),

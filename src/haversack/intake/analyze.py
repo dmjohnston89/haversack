@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from haversack.db.models import Location
-from haversack.intake.classify import SegClass, classify_segment
+from haversack.intake.classify import SegClass, covered_by, classify_segment
 from haversack.intake.normalize import NormSeg, make_key, normalize_segment
 from haversack.intake.rules import RuleSet
 from haversack.intake.tokens import Tokens, detect_tokens, find_phrase, model_stem, strip_extension, tokenize
@@ -60,6 +60,7 @@ class PathInfo:
 
 
 _WORD = re.compile(r"[^\W_]+")
+_NOISE_LEAD = re.compile(r"\s+-\s+")
 
 
 def humanize(key: str) -> str:
@@ -105,12 +106,25 @@ class Analyzer:
             cls = classify_segment(norm, self.rules)
             key, display, role = norm.key, display_name(norm.display), cls.kind
             if cls.kind == "name":
-                if self._parts_only(norm.key):
+                named = self._without_noise_lead(norm)
+                key, display = named.key, display_name(named.display)
+                if self._parts_only(named.key):
                     role = "part"
                 else:
-                    key, display = self._model_name(norm)
+                    key, display = self._model_name(named)
             hit = self._segs[raw] = (norm, cls, key, display, role)
         return Seg(raw, hit[0], hit[1], archive_id, folder, hit[2], hit[3], hit[4])
+
+    def _without_noise_lead(self, norm: NormSeg) -> NormSeg:
+        """Drop leading noise words followed by " - " ("3MF File - Porch Goose" -> "Porch Goose")."""
+        pieces = _NOISE_LEAD.split(norm.display, maxsplit=1)
+        if len(pieces) != 2 or not make_key(pieces[1]):
+            return norm
+        lead, rest = pieces
+        lead_norm = NormSeg(display=lead, key=make_key(lead))
+        if not lead_norm.key or not covered_by(lead_norm, self.rules.noise_tokens):
+            return norm
+        return NormSeg(display=rest.strip(), key=make_key(rest), date_hint=norm.date_hint, fired=norm.fired)
 
     def _parts_only(self, key: str) -> bool:
         """True if the segment is nothing but part words ("Body", "Left Arm")."""

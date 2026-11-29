@@ -25,6 +25,7 @@ from haversack.db.models import (
 from haversack.intake.analyze import Analyzer, PathInfo, scope_root_part, scope_skip
 from haversack.intake.rules import active_rules
 from haversack.intake.suggest import NAME_SEGMENT, NAME_STEM, explain, rule_labels, source_ids, suggest_for
+from haversack.sources.readonly import is_junk
 
 logger = logging.getLogger("haversack.group")
 
@@ -234,6 +235,7 @@ def group_scope(
     locs = session.scalars(
         select(Location).where(*live, *in_scope, Location.file_id.is_not(None)).order_by(Location.id)
     ).all()
+    locs = [loc for loc in locs if not is_junk(loc.member_path or loc.rel_path)]  # defensive: never group litter
     unhashed = session.scalar(
         select(func.count()).select_from(Location).where(*live, *in_scope, Location.file_id.is_(None))
     )
