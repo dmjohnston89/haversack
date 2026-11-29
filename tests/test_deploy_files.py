@@ -89,14 +89,26 @@ def test_compose_worker_healthcheck_disabled():
     assert '"ionice", "-t", "-c3"' in worker
 
 
-def test_image_installs_7zip_with_rar():
+RAR5_CODEC_CHECK = """awk '/^Codecs:/{c=1} c&&/Rar5/{f=1} END{exit !f}'"""
+
+
+def test_image_installs_7zip_with_rar5_codec():
+    """The gate checks the Codecs section for Rar5 (the Formats section lists Rar even without the codec),
+    tries 7zz then the plugin-capable 7z with non-free 7zip-rar, and points HAVERSACK_7Z_BIN at the winner."""
     docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "install -y --no-install-recommends 7zip" in docker
-    assert docker.count("7zz i | grep -q Rar") == 2  # probe for the fallback, then the build-failing check
+    assert "install -y --no-install-recommends 7zip;" in docker
+    assert "install -y --no-install-recommends 7zip-rar" in docker
+    assert RAR5_CODEC_CHECK in docker and "grep -q Rar" not in docker
+    assert 'has_rar5 7zz' in docker and 'has_rar5 7z;' in docker
+    assert '7zz i || true' in docker and '7z i || true' in docker  # full output in the build log
+    assert "exit 1" in docker  # neither binary decodes Rar5: the build fails
+    assert "ENV HAVERSACK_7Z_BIN=/usr/local/bin/haversack-7z" in docker
     smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
-    assert "7zz i" in smoke and "grep -q Rar" in smoke
+    assert '"$HAVERSACK_7Z_BIN" i' in smoke and RAR5_CODEC_CHECK in smoke and "grep -q Rar" not in smoke
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "apt-get install -y 7zip" in ci
+    assert "          7zz i\n" in ci and "head -n 30" not in ci
+    assert "command -v 7zz" in ci  # the 7z tests must run, not skip
 
 
 def test_image_sets_utf8_locale():

@@ -113,11 +113,13 @@ fi
 
 check_eq "container user is uid 1000" 1000 "$(docker exec "$WEB" id -u)"
 
-# Archive unpacking needs 7zz able to read RAR.
-if docker exec "$WEB" 7zz i 2>/dev/null | grep -q Rar; then
-    pass "7zz lists the Rar format"
+# Archive unpacking needs the image's 7-Zip binary ($HAVERSACK_7Z_BIN) to have the Rar5 codec
+# (the Codecs section: the Formats section lists Rar even without it).
+if docker exec "$WEB" sh -c '"$HAVERSACK_7Z_BIN" i' 2>/dev/null | awk '/^Codecs:/{c=1} c&&/Rar5/{f=1} END{exit !f}'; then
+    pass "\$HAVERSACK_7Z_BIN has the Rar5 codec"
 else
-    fail "7zz lists the Rar format"
+    fail "\$HAVERSACK_7Z_BIN has the Rar5 codec"
+    docker exec "$WEB" sh -c 'echo "HAVERSACK_7Z_BIN=$HAVERSACK_7Z_BIN"; "$HAVERSACK_7Z_BIN" i' 2>&1 || true
 fi
 
 # Worker against the same (now initialised) volume.
