@@ -114,6 +114,7 @@ class InboxRow(BaseModel):
     root: str | None
     prefix: str  # the folder holding the model's files ("" at the root)
     thumbnail_file_id: int | None
+    print_type: str | None = None  # the set print type, else the pending suggestion
     variant_chips: list[VariantChip] = []  # one per variant, ordered by support, scale, edition
 
 
@@ -193,7 +194,8 @@ class InboxDetail(BaseModel):
 
 
 class InboxActionIn(BaseModel):
-    action: Literal["accept", "set_field", "merge", "split", "ignore", "accept_add_files", "reject_add_files"]
+    action: Literal["accept", "set_field", "merge", "split", "ignore", "accept_add_files", "reject_add_files",
+                    "set_support"]
     ids: list[int] = []
     field: str | None = None
     value: dict | list | str | int | float | bool | None = None

@@ -632,6 +632,13 @@ op = 'print_type_resin'
 
 [[rule]]
 kind = "normalize"
+name = "print-type-fdm"
+op = 'print_type_fdm'
+# Words that mark an FDM print. Not "no support": for minis that means an unsupported resin file.
+pattern = '(?<![a-z0-9])(?:no[\s_-]*ams|print[\s_-]*in[\s_-]*place|support[\s_-]*free|fdm|bambu(?:[\s_-]*lab)?|prusa)(?![a-z0-9])'
+
+[[rule]]
+kind = "normalize"
 name = "print-type-either"
 op = 'print_type_either'
 

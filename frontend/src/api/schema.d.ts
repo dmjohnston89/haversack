@@ -432,7 +432,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "accept" | "set_field" | "merge" | "split" | "ignore" | "accept_add_files" | "reject_add_files";
+            action: "accept" | "set_field" | "merge" | "split" | "ignore" | "accept_add_files" | "reject_add_files" | "set_support";
             /**
              * Ids
              * @default []
@@ -553,6 +553,8 @@ export interface components {
             prefix: string;
             /** Thumbnail File Id */
             thumbnail_file_id: number | null;
+            /** Print Type */
+            print_type?: string | null;
             /**
              * Variant Chips
              * @default []

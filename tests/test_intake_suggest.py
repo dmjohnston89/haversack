@@ -141,3 +141,34 @@ def test_rejected_creator_does_not_count_toward_confidence(env):
     suggest_for(env.session, orc, active_rules(env.session))
     env.session.commit()
     assert orc.confidence == pytest.approx(0.72)  # name 0.8 x 0.9, as if no creator
+
+
+@pytest.mark.parametrize("path, hit", [
+    ("Hylian Shield Kit No AMS No Glue/Shield.stl", "No AMS"),
+    ("Sandworm_Print_in_Place/Sandworm.stl", "Print_in_Place"),
+    ("Dice Tower/Tower_support-free.stl", "support-free"),
+    ("Mount/FDM/Mount.stl", "FDM"),
+])
+def test_fdm_from_path_words(env, path, hit):
+    env.add({path: 100}).index().group()
+    (model,) = env.models()
+    pt = _pending(env, model)["print_type"]
+    assert (pt.value, pt.confidence) == ("fdm", 0.7)
+    assert f'"{hit}"' in pt.explanation and "normalize/print-type-fdm" in pt.explanation
+
+
+def test_fdm_from_3mf_and_gcode(env):
+    env.add({"Stand/Stand.3mf": 100, "Clip/Clip.gcode": 100}).index().group()
+    for name, ext in (("Stand", "3mf"), ("Clip", "gcode")):
+        pt = _pending(env, _model(env, name))["print_type"]
+        assert pt.value == "fdm" and f".{ext}" in pt.explanation
+
+
+def test_resin_evidence_beats_fdm_words(env):
+    env.add({"Wyvern Print in Place/Wyvern.ctb": 100}).index().group()
+    assert _pending(env, env.models()[0])["print_type"].value == "resin"
+
+
+def test_no_support_is_not_fdm(env):
+    env.add({"Ogre/No Support/Ogre.stl": 100, "Imp/Imp_amsterdam.stl": 100}).index().group()
+    assert {_pending(env, m)["print_type"].value for m in env.models()} == {"either"}

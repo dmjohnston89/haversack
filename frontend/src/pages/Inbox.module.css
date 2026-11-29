@@ -152,7 +152,12 @@
   min-width: 0;
 }
 
+.sheetBack {
+  display: none;
+}
+
 .detailCol {
+  overflow-x: hidden;
   position: sticky;
   top: 4.5rem;
   max-height: calc(100vh - 5.5rem);
@@ -261,14 +266,36 @@
   font-size: 0.9rem !important;
 }
 
+/* With the details column beside it, the list is too narrow for the root column. */
+@media (max-width: 1400px) {
+  .col_location {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Details become a full-screen sheet, opened by tapping a row. */
   .detailCol {
-    position: static;
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 20;
     max-height: none;
+    border-radius: 0;
+    border: none;
+  }
+
+  .detailCol.sheetOpen {
+    display: block;
+  }
+
+  .sheetBack {
+    display: inline-block;
+    margin-bottom: 0.75rem;
   }
 
   .acceptAll {

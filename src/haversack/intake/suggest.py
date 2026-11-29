@@ -24,12 +24,13 @@ from haversack.kinds import KIND_EXTENSIONS
 NAME_SEGMENT, NAME_STEM = 0.8, 0.5
 CREATOR_ALIAS, CREATOR_PATTERN = 0.9, 0.6
 RELEASE_CONF = 0.7
-RESIN, EITHER = 0.8, 0.5
+RESIN, FDM, EITHER = 0.8, 0.7, 0.5
 THUMBNAIL = 0.6
 NO_CREATOR_FACTOR = 0.9
 
 PROJECT_EXTS = frozenset(KIND_EXTENSIONS["slicer_project"])  # Lychee / Chitubox projects are resin-only
 RESIN_SLICED_EXTS = frozenset(KIND_EXTENSIONS["sliced"] - {"gcode"})
+FDM_EXTS = {"gcode": "FDM sliced files present", "3mf": "3MF project files present"}  # rank 0, 1
 SUGGESTED_FIELDS = ("name", "creator", "release", "print_type", "purchased", "thumbnail")
 _WORD = re.compile(r"[^\W_]+")
 _TRIM = " _-."
@@ -204,6 +205,9 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     folders: dict[tuple, None] = {}  # (root_id, archive_id, folder, recursive) -> thumbnail search places
     resin: Draft | None = None
     resin_rank = 99
+    fdm: Draft | None = None  # used only when nothing says resin
+    fdm_rank = 99
+    fdm_words = [e for e in rules.normalize if e.value == "print_type_fdm" and e.regex is not None]
     for vf, variant, loc in rows:
         # Skip the scope prefix folders exactly as grouping did (the key's root part is "<root>/<prefix>").
         root_name = root_names.get(loc.root_id, "")
@@ -243,6 +247,20 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
         elif fmt in RESIN_SLICED_EXTS and resin_rank > 2:
             resin_rank, resin = 2, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
                                          f"Print type resin: resin sliced files present (.{fmt})")
+        if resin is None and fdm_rank > 0:
+            if fmt in FDM_EXTS:
+                rank = list(FDM_EXTS).index(fmt)
+                if rank < fdm_rank:
+                    fdm_rank, fdm = rank, Draft("print_type", "fdm", FDM, ids.get("print_type_fdm"),
+                                                f"Print type fdm: {FDM_EXTS[fmt]} (.{fmt})")
+            elif fdm_rank > 2:
+                text = " / ".join([*(s.raw for s in segs), filename])
+                for e in fdm_words:
+                    m = e.regex.search(text)
+                    if m:
+                        fdm_rank, fdm = 2, Draft("print_type", "fdm", FDM, e.rule_id,
+                                                 f'Print type fdm: "{m.group(0)}" in the path')
+                        break
     if name is not None:
         drafts.append(name)
     if facts.creator is not None:
@@ -267,7 +285,7 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
         if purchased is not None:
             drafts.append(Draft("purchased", True, RELEASE_CONF, ids.get("purchased_release"),
                                 f'Purchased: release "{purchased.title}" is marked purchased'))
-    drafts.append(resin or Draft("print_type", "either", EITHER, ids.get("print_type_either"),
+    drafts.append(resin or fdm or Draft("print_type", "either", EITHER, ids.get("print_type_either"),
                                  "Print type either: no resin-only files present"))
     best = None
     for root_id, archive_id, folder, recursive in folders:

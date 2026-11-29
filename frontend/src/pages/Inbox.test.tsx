@@ -248,6 +248,37 @@ describe('Inbox page', () => {
     expect(within(panel).getByText('imp/Grimforge/Behir/Unsupported/Behir_Body.stl')).toBeInTheDocument()
   })
 
+  it('sets a variant\'s support from its picker', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    const pick = await within(panel).findByRole('combobox', { name: 'Support for variant unsupported 32mm' })
+    await userEvent.selectOptions(pick, 'presupported')
+    await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
+    expect(posts('/api/inbox/actions')[0].body).toEqual({
+      action: 'set_support', ids: [1], variant_ids: [12], value: 'presupported',
+    })
+  })
+
+  it('hides support on FDM models except an explicit presupported', async () => {
+    detailOverride = { ...detail, print_type: 'fdm' }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await within(panel).findByRole('checkbox', { name: 'Select variant 32mm' })
+    expect(within(panel).getByRole('combobox', { name: 'Support for variant presupported' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('combobox', { name: /Support for variant 32mm/ })).toBeNull()
+  })
+
+  it('opens the details sheet on a row tap and closes it with Back', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    const sheetClass = () => panel.className.split(' ').length
+    const closed = sheetClass()
+    await userEvent.click(await screen.findByRole('row', { name: /Behir/ }))
+    expect(sheetClass()).toBe(closed + 1)
+    await userEvent.click(within(panel).getByRole('button', { name: '← Back to list' }))
+    expect(sheetClass()).toBe(closed)
+  })
+
   it('posts undo', async () => {
     wrap(<Inbox />)
     await screen.findByRole('row', { name: /Behir/ })

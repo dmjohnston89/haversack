@@ -18,6 +18,7 @@ import { ConfidenceBar, SupportChip, Thumb } from './InboxBits'
 export type Run = (fn: () => Promise<unknown>, done: string | ((result: unknown) => string)) => Promise<boolean>
 
 const PRINT_TYPES = ['resin', 'fdm', 'either']
+const SUPPORTS = ['presupported', 'unsupported', 'unknown']
 const EDITABLE = ['name', 'creator', 'release', 'print_type'] as const
 type Editable = (typeof EDITABLE)[number]
 const LABELS: Record<string, string> = {
@@ -459,6 +460,8 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
   const [variants, setVariants] = useState<Set<number>>(new Set())
   const [files, setFiles] = useState<Set<number>>(new Set())
   const canSplit = d.status === 'candidate'
+  const printType = d.print_type ?? d.suggestions.find((s) => s.field === 'print_type' && s.status === 'pending')?.value
+  const fdm = printType === 'fdm'
   const toggle = (set: Set<number>, id: number) => {
     const next = new Set(set)
     if (!next.delete(id)) next.add(id)
@@ -473,7 +476,7 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
       <h3>Files by variant</h3>
       {canSplit && <p className={styles.hint}>Tick variants or files, then split them into a new model.</p>}
       {d.variants.map((v) => {
-        const label = chipLabel(v)
+        const label = chipLabel(v, fdm)
         const whole = variants.has(v.id)
         return (
           <div key={v.id} className={styles.variant}>
@@ -486,7 +489,28 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
                   onChange={() => setVariants(toggle(variants, v.id))}
                 />
               )}
-              <SupportChip variant={v} />
+              <SupportChip variant={v} fdm={fdm} />
+              {d.status !== 'ignored' && (!fdm || v.support === 'presupported') && (
+                <select
+                  className={styles.supportPick}
+                  aria-label={`Support for variant ${label}`}
+                  value={v.support}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const support = e.target.value
+                    void run(
+                      () => postInboxAction({ action: 'set_support', ids: [d.id], variant_ids: [v.id], value: support }),
+                      `Marked ${plural(v.files.length, 'file')} ${support}.`,
+                    )
+                  }}
+                >
+                  {SUPPORTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              )}
               <span className="muted">
                 {v.files.length} file{v.files.length === 1 ? '' : 's'}
               </span>

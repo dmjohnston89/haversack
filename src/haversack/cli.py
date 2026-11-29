@@ -603,3 +603,40 @@ def consolidate_status(
             .order_by(ConsolidationItem.status)
         ).all()
         typer.echo(_table(["status", "items", "GB"], [[st, n, _gb(sz)] for st, n, sz in rows]))
+
+
+@inbox_app.command("resuggest")
+def inbox_resuggest_cmd(
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Re-run the suggestion rules on every candidate (after the rules changed).
+
+    Fields you set yourself are never touched; only unpinned pending suggestions are replaced.
+    """
+    import sqlite3
+
+    from sqlalchemy import select
+
+    from haversack.db.models import Model
+    from haversack.intake.rules import active_rules
+    from haversack.intake.suggest import suggest_for
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            try:
+                path = backup_db(cfg)
+            except (OSError, sqlite3.Error) as exc:
+                _refuse(f"Backup failed, nothing was changed: {type(exc).__name__}: {exc}")
+            typer.echo(f"Backup: {path}")
+            session.rollback()
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            rules = active_rules(session)
+            models = session.scalars(select(Model).where(Model.status == "candidate").order_by(Model.id)).all()
+            for model in models:
+                suggest_for(session, model, rules)
+            session.commit()
+            typer.echo(f"Re-suggested {len(models)} candidate(s).")
+    finally:
+        engine.dispose()

@@ -41,7 +41,7 @@ const columns = col.columns([
   col.display({ id: 'thumb', header: '', cell: ({ row }) => <Thumb fileId={row.original.thumbnail_file_id} /> }),
   col.accessor('name', { id: 'name', header: 'Name', cell: (c) => <strong>{c.getValue()}</strong> }),
   col.accessor('creator', { id: 'creator', header: 'Creator', cell: (c) => c.getValue() ?? <span className="muted">—</span> }),
-  col.display({ id: 'variants', header: 'Variants', cell: ({ row }) => <VariantChips variants={row.original.variant_chips} /> }),
+  col.display({ id: 'variants', header: 'Variants', cell: ({ row }) => <VariantChips variants={row.original.variant_chips} fdm={row.original.print_type === 'fdm'} /> }),
   col.accessor('files', { id: 'files', header: 'Files' }),
   col.accessor('confidence', { id: 'confidence', header: 'Confidence', cell: (c) => <ConfidenceBar value={c.getValue()} /> }),
   col.display({
@@ -141,6 +141,8 @@ export default function Inbox() {
   const clearToast = useCallback(() => setToast(null), [setToast])
   const [selected, setSelected] = useState<Map<number, InboxRow>>(new Map())
   const [focusedId, setFocusedId] = useState<number | null>(null)
+  // On narrow screens the details open over the list when a row is tapped.
+  const [sheetOpen, setSheetOpen] = useState(false)
   const [threshold, setThreshold] = useState('80')
   const [pending, setPending] = useState<Pending | null>(null)
   const [busy, setBusy] = useState(false)
@@ -569,7 +571,10 @@ export default function Inbox() {
                           className={[tableStyles.clickable, focused && styles.focused, selected.has(r.id) && styles.selected]
                             .filter(Boolean)
                             .join(' ')}
-                          onClick={() => setFocusedId(r.id)}
+                          onClick={() => {
+                            setFocusedId(r.id)
+                            setSheetOpen(true)
+                          }}
                         >
                           <td className={styles.check} onClick={(e) => e.stopPropagation()}>
                             <input
@@ -611,7 +616,10 @@ export default function Inbox() {
           )}
         </div>
 
-        <section className={styles.detailCol} aria-label="Candidate details">
+        <section className={[styles.detailCol, sheetOpen && styles.sheetOpen].filter(Boolean).join(' ')} aria-label="Candidate details">
+          <button type="button" className={styles.sheetBack} onClick={() => setSheetOpen(false)}>
+            ← Back to list
+          </button>
           {focusedId !== null ? (
             <CandidateDetail modelId={focusedId} run={run} busy={busy} />
           ) : (

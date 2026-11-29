@@ -623,3 +623,51 @@ def test_reject_add_files_undo_and_not_resurrected(env):
 def test_reject_add_files_unknown_suggestion(env):
     with pytest.raises(ActionError):
         actions.reject_add_files(env.session, 12345)
+
+
+def test_set_support_relabels_variant(env):
+    env.add({
+        "Meld/Presupport/Meld_Body_Supported.stl": 100,
+        "Meld/Meld_Body.stl": 110,
+        "Meld/Meld_Leg.stl": 120,
+    }).index().group()
+    model = _model(env, "Meld")
+    unknown = next(v for v in env.variants(model) if v.support == "unknown")
+    before = _dump(env)
+    actions.set_support(env.session, model.id, unknown.id, "unsupported")
+    env.session.commit()
+    assert sorted(v.support for v in env.variants(model)) == ["presupported", "unsupported"]
+    assert len(env.vfiles(model)) == 3
+    assert _commit(env, actions.undo_last(env.session)) is not None
+    assert _dump(env) == before
+
+
+def test_set_support_joins_existing_variant(env):
+    env.add({
+        "Meld/Presupport/Meld_Body_Supported.stl": 100,
+        "Meld/Meld_Body.stl": 110,
+    }).index().group()
+    model = _model(env, "Meld")
+    unknown = next(v for v in env.variants(model) if v.support == "unknown")
+    actions.set_support(env.session, model.id, unknown.id, "presupported")
+    env.session.commit()
+    assert [v.support for v in env.variants(model)] == ["presupported"]
+    assert len(env.vfiles(model)) == 2
+
+
+def test_set_support_counts_as_fix_and_validates(env):
+    env.add({"Meld/Meld_Body.stl": 110}).index().group()
+    model = _model(env, "Meld")
+    (variant,) = env.variants(model)
+    with pytest.raises(ActionError):
+        actions.set_support(env.session, model.id, variant.id, "sideways")
+    env.session.rollback()
+    with pytest.raises(ActionError):
+        actions.set_support(env.session, model.id, variant.id + 999, "unsupported")
+    env.session.rollback()
+    actions.set_support(env.session, model.id, variant.id, "unsupported")
+    env.session.commit()
+    actions.accept(env.session, [model.id])
+    env.session.commit()
+    s = inbox_stats(env.session)
+    assert s.accepted_fixed == 1 and s.fixed_by_field == {"support": 1}
