@@ -32,3 +32,43 @@ export function chipLabel(
     .join(' ')
   return label || 'fdm'
 }
+
+/** Letters and digits only, lower case: "Caleb-Makes" and "caleb makes" compare equal. */
+function creatorKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    prev = cur
+  }
+  return prev[b.length]
+}
+
+/**
+ * An existing creator that `text` looks like a misspelling of, or null. An exact match (any case)
+ * is null: the server already reuses that record. Spacing and punctuation are ignored, and one
+ * typo is allowed (two for names of 8+ letters).
+ */
+export function nearCreator(text: string, names: string[]): string | null {
+  const t = text.trim()
+  if (!t || names.some((n) => n.toLowerCase() === t.toLowerCase())) return null
+  const key = creatorKey(t)
+  if (key.length < 4) return null
+  const limit = key.length >= 8 ? 2 : 1
+  let best: string | null = null
+  let bestDistance = Infinity
+  for (const name of names) {
+    const d = editDistance(key, creatorKey(name))
+    if (d <= limit && d < bestDistance) {
+      best = name
+      bestDistance = d
+    }
+  }
+  return best
+}

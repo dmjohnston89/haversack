@@ -191,6 +191,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox/creators": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Creators List
+         * @description Every creator, by name, for matching what the owner types against existing records.
+         */
+        get: operations["creators_list_api_inbox_creators_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/inbox/add-files": {
         parameters: {
             query?: never;
@@ -346,6 +366,15 @@ export interface components {
             files: number;
             /** Explanation */
             explanation: string | null;
+        };
+        /** CreatorOut */
+        CreatorOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Models */
+            models: number;
         };
         /** DupGroupOut */
         DupGroupOut: {
@@ -1067,6 +1096,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    creators_list_api_inbox_creators_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatorOut"][];
                 };
             };
         };

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useSearchParams } from 'react-router'
 import { api, ApiError, postInboxAction, unwrap, type InboxAction, type InboxRow } from '../api/client'
 import CandidateDetail, { type Run } from '../components/CandidateDetail'
+import CreatorInput from '../components/CreatorInput'
 import Dialog from '../components/Dialog'
 import { ConfidenceBar, Thumb, VariantChips } from '../components/InboxBits'
 import tableStyles from '../components/Table.module.css'
@@ -653,6 +654,7 @@ export default function Inbox() {
         <TextDialog
           title={`Set creator on ${plural(n, 'model')}`}
           label="Creator"
+          creator
           confirmLabel="Set creator"
           busy={busy}
           onCancel={closeDialog}
@@ -714,6 +716,7 @@ function TextDialog({
   title,
   label,
   options,
+  creator = false,
   confirmLabel,
   busy,
   onCancel,
@@ -722,6 +725,7 @@ function TextDialog({
   title: string
   label: string
   options?: string[]
+  creator?: boolean
   confirmLabel: string
   busy: boolean
   onCancel: () => void
@@ -730,21 +734,28 @@ function TextDialog({
   const [value, setValue] = useState(options ? options[0] : '')
   return (
     <Dialog title={title} confirmLabel={confirmLabel} busy={busy} onCancel={onCancel} onConfirm={() => onConfirm(value.trim())}>
-      <label>
-        {label}
-        {options ? (
-          <select value={value} onChange={(e) => setValue(e.target.value)}>
-            {options.map((o) => (
-              <option key={o} value={o}>
-                {o}
-              </option>
-            ))}
-            <option value="">not set</option>
-          </select>
-        ) : (
-          <input type="text" value={value} onChange={(e) => setValue(e.target.value)} />
-        )}
-      </label>
+      {creator ? (
+        <div className={styles.dialogField}>
+          <span>{label}</span>
+          <CreatorInput label={label} value={value} onChange={setValue} />
+        </div>
+      ) : (
+        <label>
+          {label}
+          {options ? (
+            <select value={value} onChange={(e) => setValue(e.target.value)}>
+              {options.map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+              <option value="">not set</option>
+            </select>
+          ) : (
+            <input type="text" value={value} onChange={(e) => setValue(e.target.value)} />
+          )}
+        </label>
+      )}
       <p className="muted">This overrides the suggestion and is kept on later regroups.</p>
     </Dialog>
   )

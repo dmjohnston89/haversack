@@ -221,6 +221,12 @@ class LearnIn(BaseModel):
     creator: str | None = None
 
 
+class CreatorOut(BaseModel):
+    id: int
+    name: str
+    models: int  # models (any status) that name this creator
+
+
 class LearnOut(BaseModel):
     batch_id: int
     rule_id: int

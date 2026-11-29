@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chipLabel, formatBytes } from './format'
+import { chipLabel, formatBytes, nearCreator } from './format'
 
 describe('formatBytes', () => {
   it('uses binary units with one decimal', () => {
@@ -25,5 +25,23 @@ describe('chipLabel', () => {
     expect(chipLabel({ support: 'unknown', scale_mm: null, edition: null }, true)).toBe('fdm')
     expect(chipLabel({ support: 'unsupported', scale_mm: 32, edition: null }, true)).toBe('32mm')
     expect(chipLabel({ support: 'presupported', scale_mm: null, edition: null }, true)).toBe('presupported')
+  })
+})
+
+describe('nearCreator', () => {
+  const names = ['Caleb Makes', 'Arc Minis', 'TitanPals']
+  it('finds a near-miss spelling of an existing creator', () => {
+    expect(nearCreator('CalebMakes', names)).toBe('Caleb Makes')
+    expect(nearCreator('caleb-makes', names)).toBe('Caleb Makes')
+    expect(nearCreator('Caleb Make', names)).toBe('Caleb Makes')
+    expect(nearCreator('Titan Pals', names)).toBe('TitanPals')
+    expect(nearCreator('Arc Minus', names)).toBe('Arc Minis')
+  })
+  it('says nothing for an exact match (any case), a clearly new name, or very short text', () => {
+    expect(nearCreator('caleb makes', names)).toBeNull()
+    expect(nearCreator('Grimforge Studio', names)).toBeNull()
+    expect(nearCreator('Arc', names)).toBeNull()
+    expect(nearCreator('  ', names)).toBeNull()
+    expect(nearCreator('Arc Mini', [])).toBeNull()
   })
 })

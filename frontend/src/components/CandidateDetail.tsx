@@ -11,6 +11,7 @@ import {
 } from '../api/client'
 import { chipLabel, formatBytes } from '../format'
 import styles from './CandidateDetail.module.css'
+import CreatorInput from './CreatorInput'
 import Dialog from './Dialog'
 import { ConfidenceBar, SupportChip, Thumb } from './InboxBits'
 
@@ -314,6 +315,8 @@ function FieldEditor({
             </option>
           ))}
         </select>
+      ) : field === 'creator' ? (
+        <CreatorInput label={LABELS[field]} value={text} onChange={setText} />
       ) : (
         <input aria-label={LABELS[field]} type="text" value={text} onChange={(e) => setText(e.target.value)} />
       )}
