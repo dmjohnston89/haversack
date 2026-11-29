@@ -1,0 +1,57 @@
+# Haversack on a NAS. Paste this into the UGOS Docker app (Project > Create), then replace
+# every CHANGE_ME value. Do not commit your edited copy anywhere public.
+# Anything left as CHANGE_ME keeps the app locked: a CHANGE_ME team domain cannot fetch
+# Cloudflare's keys, so every tunnel request gets a 503, never a pass.
+
+services:
+  web:
+    # Replace CHANGE_ME_GITHUB_USER with the GitHub user or organisation that publishes the image.
+    image: ghcr.io/CHANGE_ME_GITHUB_USER/haversack:latest
+    # Your NAS user's numeric uid:gid, usually 1000:1000. It must be able to read both shares
+    # and write the data volume (the image's volume is owned by 1000:1000).
+    user: "CHANGE_ME_UID:CHANGE_ME_GID"
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+    environment:
+      # Your Cloudflare team domain, e.g. myteam.cloudflareaccess.com (no https://).
+      HAVERSACK_ACCESS_TEAM_DOMAIN: "CHANGE_ME_TEAM_DOMAIN"
+      # The Access application's AUD tag.
+      HAVERSACK_ACCESS_AUDIENCE: "CHANGE_ME_AUDIENCE_TAG"
+      # Comma-separated owner emails. Any other Access-approved email is a viewer.
+      HAVERSACK_OWNER_EMAILS: "CHANGE_ME_OWNER_EMAILS"
+      # Owner-only LAN port. Never point the Cloudflare tunnel at it.
+      HAVERSACK_LAN_OWNER_PORT: "8081"
+    volumes:
+      - haversack-data:/data
+      # Host path of your STL library share on the NAS.
+      - CHANGE_ME_STL_LIBRARY_HOST_PATH:/sources/nas:ro
+      # Host path of the Haversack share on the NAS; its Consolidated folder is mounted.
+      - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Consolidated:/sources/consolidated:ro
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "python", "/app/deploy/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  worker:
+    image: ghcr.io/CHANGE_ME_GITHUB_USER/haversack:latest
+    # Same uid:gid as web.
+    user: "CHANGE_ME_UID:CHANGE_ME_GID"
+    command: ["ionice", "-c3", "nice", "-n", "10", "haversack", "worker"]
+    volumes:
+      - haversack-data:/data
+      # Same host paths as web.
+      - CHANGE_ME_STL_LIBRARY_HOST_PATH:/sources/nas:ro
+      - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Consolidated:/sources/consolidated:ro
+    mem_limit: 1536m
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  haversack-data: {}

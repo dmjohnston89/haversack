@@ -1,0 +1,67 @@
+# Deploying Haversack on a NAS (UGOS Docker app)
+
+Haversack runs as two containers from one image: `web` (the app) and `worker` (scans and
+other long jobs). Your source shares are mounted read-only; the app writes only to its own
+`haversack-data` volume.
+
+You need: a Cloudflare account with Zero Trust, a tunnel that can reach the NAS, and the
+published image `ghcr.io/<github-user>/haversack`.
+
+## Steps
+
+1. **Create the Cloudflare Access application.** In Cloudflare Zero Trust, add a self-hosted
+   application for the hostname you will use. Add an Allow policy listing the emails of you
+   (the owner) and of any friends who may view the library, for example
+   `owner@example.com`. Write down two values: your **team domain**
+   (`<team>.cloudflareaccess.com`) and the application's **AUD tag**.
+
+2. **Find the share paths and a uid/gid.** You need the NAS host path of each of the two
+   shares (your STL library, and the Haversack share that holds the `Consolidated` folder),
+   and the numeric uid and gid of a NAS user who can read both. Over SSH, `id <user>` prints
+   the ids and `ls /volume*` shows the volumes and shares. Confirm each path in the UGOS
+   file manager before you use it. The usual uid:gid is 1000:1000.
+
+3. **Create the Project.** In the UGOS Docker app go to Project, then Create. Paste the
+   contents of `deploy/compose.yaml` and replace every `CHANGE_ME` value:
+   the image owner, the two share host paths, the uid and gid, the team domain, the AUD tag
+   and the owner emails (comma-separated). These values stay on the NAS and are never
+   committed anywhere. Leaving a `CHANGE_ME` value in place keeps the app locked: a
+   `CHANGE_ME` team domain makes every tunnel request fail with a 503, and a `CHANGE_ME`
+   owner email matches nobody. Start the project.
+
+4. **Point the tunnel at the web port.** In the Cloudflare tunnel, set the public hostname's
+   service to `http://<nas-lan-ip>:8080`, **never 8081**. Port 8081 is the owner-only LAN
+   port: every request to it is trusted as the owner, with no Access check. Keep it on your
+   LAN and do not expose it through the tunnel or your router.
+
+5. **Run the first scan.** Start it from the web UI, or open the web container's terminal in
+   the UGOS Docker app and run `haversack scan`. The worker container handles queued jobs.
+
+6. **Back up.** Open the web container's terminal and run `haversack db backup`. The backup
+   is written under `/data`, on the `haversack-data` volume.
+
+7. **Update.** In the Project, pull the latest image, then rebuild or restart the Project so
+   both containers use it. Your data volume and `/data/haversack.toml` are kept.
+
+## First start
+
+On first start the container copies a default config to `/data/haversack.toml` (the two
+read-only roots, `nas` and `consolidated`). It never overwrites an existing file, so edits
+you make there survive updates. If `/data` is not writable by the container user, the
+container exits with `/data is not writable by uid N; use 1000:1000 or chown the volume`;
+fix the `user:` value in the Project.
+
+The web container is considered healthy when `/api/health` answers on 8080 (or 8081). The
+worker starts only after that, so the two never race to migrate a new database.
+
+## If the UGOS app can't do something
+
+Everything above is a plain compose file, so you can run it over SSH instead:
+
+```
+docker compose -f /path/to/compose.yaml up -d
+```
+
+Put your edited copy on the NAS first. Use `docker compose -f /path/to/compose.yaml pull`
+followed by `up -d` to update, and `docker compose -f /path/to/compose.yaml exec web haversack scan`
+to run commands in the container.

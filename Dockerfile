@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: build the frontend. It is plain static files, so it always runs on the
+# build machine's platform and is never emulated for arm64.
+FROM --platform=$BUILDPLATFORM node:24-slim AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+# Stage 2: Python runtime.
+FROM python:3.12-slim AS runtime
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH" \
+    HAVERSACK_CONFIG=/data/haversack.toml \
+    HAVERSACK_FRONTEND_DIST=/app/frontend/dist
+
+WORKDIR /app
+
+# The package carries its alembic migrations inside src/haversack/db/migrations and init_db
+# locates them relative to the package, so the repo-root alembic.ini (developer CLI only)
+# is not needed in the image.
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY src ./src
+RUN uv sync --frozen --no-dev --no-editable
+
+COPY deploy ./deploy
+RUN chmod 0755 /app/deploy/entrypoint.sh
+COPY --from=frontend /build/dist ./frontend/dist
+
+# Non-root user. /data exists and is owned by 1000:1000 so a new named volume inherits that.
+RUN groupadd --gid 1000 haversack \
+    && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin haversack \
+    && mkdir /data \
+    && chown 1000:1000 /data
+USER haversack
+
+VOLUME /data
+EXPOSE 8080 8081
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD python /app/deploy/healthcheck.py
+
+ENTRYPOINT ["/app/deploy/entrypoint.sh"]
+CMD ["haversack", "serve", "--host", "0.0.0.0", "--port", "8080"]
