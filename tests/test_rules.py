@@ -4,6 +4,7 @@ from importlib import resources
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
@@ -123,3 +124,43 @@ def test_disabled_rules_excluded_and_aliases_loaded(session):
     assert [(a.rule_id, a.creator) for a in rs.aliases] == [(alias.id, "Example Miniatures")]
     with pytest.raises(Exception):
         rs.noise_tokens = ()
+
+
+def test_duplicate_builtin_rule_rejected(session):
+    existing = session.scalars(select(Rule).where(Rule.origin == "builtin")).first()
+    session.add(Rule(kind=existing.kind, payload=dict(existing.payload), origin="builtin"))
+    with pytest.raises(IntegrityError):
+        session.flush()
+
+
+def test_same_name_allowed_for_non_builtin_origin(session):
+    existing = session.scalars(select(Rule).where(Rule.origin == "builtin")).first()
+    session.add(Rule(kind=existing.kind, payload=dict(existing.payload), origin="correction"))
+    session.flush()
+
+
+def test_sync_tolerates_existing_builtin_rows(session):
+    before = session.query(Rule).count()
+    assert sync_builtin_rules(session) == 0
+    assert sync_builtin_rules(session) == 0
+    assert session.query(Rule).count() == before
+
+
+def test_sync_survives_stale_read(session, monkeypatch):
+    # Another process already inserted every builtin rule between our read and our insert.
+    before = session.query(Rule).count()
+    monkeypatch.setattr(session, "scalars", lambda *a, **kw: iter(()))
+    assert sync_builtin_rules(session) == 0
+    monkeypatch.undo()
+    assert session.query(Rule).count() == before
+
+
+def test_builtin_regex_rule_ids_in_ruleset(session):
+    rs = active_rules(session)
+    present = {e.rule_id for e in (*rs.noise_tokens, *rs.bucket_tokens, *rs.normalize, *rs.scale_regexes) if e.regex is not None}
+    expected = {
+        r.id
+        for r in session.scalars(select(Rule).where(Rule.origin == "builtin"))
+        if r.payload.get("match") == "regex" or (r.kind == "normalize" and r.payload.get("pattern"))
+    }
+    assert expected and expected <= present

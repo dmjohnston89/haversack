@@ -10,10 +10,10 @@ import tomllib
 from dataclasses import dataclass
 from importlib import resources
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
-from haversack.db.models import RULE_KINDS, Rule
+from haversack.db.models import RULE_KINDS, Rule, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -85,9 +85,12 @@ def sync_builtin_rules(session: Session) -> int:
     for rule in load_builtin_rules():
         if (rule["kind"], rule["name"]) in have:
             continue
-        session.add(Rule(kind=rule["kind"], payload=_payload(rule), origin="builtin", enabled=True))
-        added += 1
-    session.flush()
+        # OR IGNORE: another process may have inserted the same rule since the read above;
+        # the unique index on builtin (kind, name) turns that into a no-op.
+        stmt = insert(Rule).prefix_with("OR IGNORE").values(
+            kind=rule["kind"], payload=_payload(rule), origin="builtin", enabled=True, created_at=utcnow()
+        )
+        added += session.execute(stmt).rowcount
     return added
 
 

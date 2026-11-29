@@ -50,6 +50,10 @@ def test_model_scope_key_index(engine):
     assert any(ix["column_names"] == ["scope_key"] for ix in indexes)
 
 
+def test_model_status_index(engine):
+    assert any(ix["column_names"] == ["status"] for ix in inspect(engine).get_indexes("model"))
+
+
 def test_pinned_fields_default_empty(engine):
     with session_factory(engine)() as session:
         model = Model(name="Behir")

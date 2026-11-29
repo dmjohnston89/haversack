@@ -76,6 +76,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint('id'),
     )
     op.create_index('ix_model_scope_key', 'model', ['scope_key'])
+    op.create_index('ix_model_status', 'model', ['status'])
     op.create_table(
         'variant',
         sa.Column('id', sa.Integer(), nullable=False),
@@ -111,6 +112,13 @@ def upgrade() -> None:
         sa.Column('enabled', sa.Boolean(), nullable=False),
         sa.Column('created_at', _TS, nullable=False),
         sa.PrimaryKeyConstraint('id'),
+    )
+    op.create_index(
+        'uq_rule_builtin_kind_name',
+        'rule',
+        ['kind', sa.text("json_extract(payload, '$.name')")],
+        unique=True,
+        sqlite_where=sa.text("origin = 'builtin'"),
     )
     op.create_table(
         'suggestion',
@@ -161,12 +169,14 @@ def downgrade() -> None:
     op.drop_table('inbox_batch')
     op.drop_index('ix_suggestion_model_status', table_name='suggestion')
     op.drop_table('suggestion')
+    op.drop_index('uq_rule_builtin_kind_name', table_name='rule')
     op.drop_table('rule')
     op.drop_index('ix_variant_file_file_id', table_name='variant_file')
     op.drop_index('uq_variant_file_variant_file', table_name='variant_file')
     op.drop_table('variant_file')
     op.drop_index('ix_variant_model_id', table_name='variant')
     op.drop_table('variant')
+    op.drop_index('ix_model_status', table_name='model')
     op.drop_index('ix_model_scope_key', table_name='model')
     op.drop_table('model')
     op.drop_table('category')

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from haversack.db.types import UTCDateTime
@@ -224,7 +224,7 @@ class Model(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
 
-    __table_args__ = (Index("ix_model_scope_key", scope_key),)
+    __table_args__ = (Index("ix_model_scope_key", scope_key), Index("ix_model_status", status))
 
 
 class Variant(Base):
@@ -264,6 +264,17 @@ class Rule(Base):
     origin: Mapped[str] = mapped_column(String)  # see RULE_ORIGINS
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+    __table_args__ = (
+        # One builtin rule per (kind, name); correction/seed rules are not constrained.
+        Index(
+            "uq_rule_builtin_kind_name",
+            kind,
+            func.json_extract(payload, "$.name"),
+            unique=True,
+            sqlite_where=text("origin = 'builtin'"),
+        ),
+    )
 
 
 class Suggestion(Base):
