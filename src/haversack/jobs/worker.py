@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from time import monotonic
 
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ from haversack.archives.unpack import unpack_pending
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
 from haversack.db.models import Job
+from haversack.intake.group import group_all
 from haversack.jobs.queue import claim_next, complete, enqueue, fail, reset_stale
 from haversack.scan.hasher import hash_pending
 from haversack.scan.scanner import scan_root, sync_roots
@@ -44,10 +46,21 @@ def _hash(session: Session, config: Config, payload: dict, progress: Callable[[d
     stats = hash_pending(
         session, config, mode=payload.get("mode", "candidates"), progress=lambda s: progress(dataclasses.asdict(s))
     )
+    # Newly hashed files may belong in the import inbox; one queued group run covers them all.
+    # (Not enqueue(): that would return a group job that is already running and miss these files.)
+    if config.all_inbox_scopes() and session.scalar(
+        select(Job.id).where(Job.kind == "group", Job.status == "queued").limit(1)
+    ) is None:
+        session.add(Job(kind="group", payload={}, status="queued", attempts=0))
+        session.commit()
     return dataclasses.asdict(stats)
 
 
-JOB_HANDLERS: dict[str, Handler] = {"scan": _scan, "hash": _hash, "unpack": _unpack}
+def _group(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
+    return group_all(session, config)
+
+
+JOB_HANDLERS: dict[str, Handler] = {"scan": _scan, "hash": _hash, "unpack": _unpack, "group": _group}
 
 
 def _lower_priority() -> None:

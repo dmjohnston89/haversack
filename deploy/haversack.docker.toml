@@ -23,3 +23,15 @@ name = "consolidated"
 path = "/sources/consolidated"
 kind = "consolidated"
 priority = 60
+
+# Drop folder for new downloads; roots of kind "import" are always in the import inbox.
+[[roots]]
+name = "import"
+path = "/sources/import"
+kind = "import"
+priority = 40
+
+# Parts of other roots the import inbox also groups into candidate models.
+[[inbox.scopes]]
+root = "consolidated"
+prefix = "Downloads"

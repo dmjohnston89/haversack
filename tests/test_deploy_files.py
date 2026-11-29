@@ -18,7 +18,7 @@ def _lines(path: Path) -> list[str]:
 
 def test_compose_sources_read_only():
     mounts = [ln for ln in _lines(COMPOSE) if "/sources/" in ln]
-    assert len(mounts) == 4  # two mounts in each of web and worker
+    assert len(mounts) == 6  # three mounts in each of web and worker
     assert all(ln.strip().rstrip('"').endswith(":ro") for ln in mounts)
 
 
@@ -36,8 +36,19 @@ def test_docker_config_loads():
         assert config.data_dir == Path("/data")
     else:
         assert config.data_dir.as_posix().endswith("/data")
-    assert {r.name for r in config.roots} == {"nas", "consolidated"}
+    assert {r.name for r in config.roots} == {"nas", "consolidated", "import"}
     assert config.access is None
+    assert [(s.root, s.prefix) for s in config.all_inbox_scopes()] == [("consolidated", "Downloads"), ("import", "")]
+
+
+def test_import_mount_on_both_services():
+    text = COMPOSE.read_text(encoding="utf-8")
+    line = "- CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Import:/sources/import:ro"
+    web, worker = text.split("\n  worker:")
+    assert line in web and line in worker
+    assert "CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Import:/sources/import:ro" in DEPLOY_MD.read_text(encoding="utf-8")
+    smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
+    assert '"$TMP/import:/sources/import:ro"' in smoke and '"/sources/import is mounted read-only"' in smoke
 
 
 def test_tunnel_target_warning():

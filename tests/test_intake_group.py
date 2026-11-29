@@ -1,0 +1,373 @@
+"""Grouping indexed files into candidate Models / Variants / VariantFiles (spec 8.3)."""
+
+import io
+import zipfile
+
+import pytest
+from conftest import make_tree
+from sqlalchemy import func, select
+
+from haversack.archives.unpack import unpack_pending
+from haversack.config import Config, InboxScope, RootConfig, load_config
+from haversack.db.engine import init_db, session_factory
+from haversack.db.models import Location, Model, Rule, Suggestion, Variant, VariantFile
+from haversack.intake.group import group_scope
+from haversack.scan.hasher import hash_pending
+from haversack.scan.scanner import scan_root, sync_roots
+
+SCOPE = InboxScope("imp")
+
+
+def _zip_bytes(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+class Env:
+    def __init__(self, tmp_path):
+        self.src = tmp_path / "root"
+        self.src.mkdir()
+        self.cfg = Config(
+            data_dir=tmp_path / "data",
+            roots=[RootConfig(name="imp", path=self.src, kind="import", priority=50)],
+            leftover_patterns=["_cleanup/**"],
+            min_dup_size=0,
+            min_free_bytes=0,
+        )
+        self.engine = init_db(self.cfg)
+        self.session = session_factory(self.engine)()
+
+    def add(self, files: dict):
+        make_tree(self.src, files)
+        return self
+
+    def index(self):
+        sync_roots(self.session, self.cfg)
+        scan_root(self.session, self.cfg, "imp")
+        unpack_pending(self.session, self.cfg)
+        hash_pending(self.session, self.cfg, mode="all")
+        return self
+
+    def group(self, scope=SCOPE):
+        return group_scope(self.session, self.cfg, scope)
+
+    def models(self):
+        return self.session.scalars(select(Model).order_by(Model.id)).all()
+
+    def variants(self, model):
+        return self.session.scalars(select(Variant).where(Variant.model_id == model.id).order_by(Variant.id)).all()
+
+    def vfiles(self, model):
+        return self.session.scalars(
+            select(VariantFile).join(Variant, Variant.id == VariantFile.variant_id).where(Variant.model_id == model.id)
+        ).all()
+
+    def suggestion(self, model, field):
+        return self.session.scalars(
+            select(Suggestion).where(Suggestion.model_id == model.id, Suggestion.field == field, Suggestion.status == "pending")
+        ).one()
+
+    def counts(self):
+        return tuple(
+            self.session.scalar(select(func.count()).select_from(t)) for t in (Model, Variant, VariantFile, Suggestion)
+        )
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = Env(tmp_path)
+    yield e
+    e.session.close()
+    e.engine.dispose()
+
+
+def test_behir_two_variants(env):
+    env.add({
+        "Behir/Supported/STL_Behir_Body_v02_Supported.stl": 100,
+        "Behir/Unsupported/Behir_Body_v02_Unsupported.stl": 120,
+    }).index()
+    stats = env.group()
+    (model,) = env.models()
+    assert model.name == "Behir" and model.status == "candidate"
+    assert model.scope_key == "imp||behir"
+    assert sorted(v.support for v in env.variants(model)) == ["presupported", "unsupported"]
+    assert stats.candidates_new == 1 and stats.files_grouped == 2
+    assert {vf.part for vf in env.vfiles(model)} == {"Body"}
+    assert {vf.format for vf in env.vfiles(model)} == {"stl"}
+
+
+def test_unmarked_file_support_unknown(env):
+    env.add({"Ogre/Ogre.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    (variant,) = env.variants(model)
+    assert (variant.support, variant.scale_mm, variant.edition) == ("unknown", None, "full")
+
+
+def test_filename_stem_model_when_no_name_segment(env):
+    env.add({"new/Goblin_Archer_32mm.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Goblin Archer"
+    assert model.scope_key == "imp||goblin archer"
+    (variant,) = env.variants(model)
+    assert variant.scale_mm == 32
+    name = env.suggestion(model, "name")
+    assert name.value == "Goblin Archer" and name.confidence == 0.5
+    assert model.confidence == pytest.approx(0.45)  # no creator: name confidence x 0.9
+
+
+def test_creator_alias_and_release(env):
+    env.session.add(Rule(
+        kind="creator_alias",
+        payload={"name": "alias-bestiarum", "pattern": "Bestiarum", "pattern_type": "prefix",
+                 "creator": "Bestiarum Miniatures"},
+        origin="correction",
+    ))
+    env.session.commit()
+    env.add({"Bestiarum 2021-10 - Skragoths/Skragoth Warrior/Warrior.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Skragoth Warrior"
+    creator = env.suggestion(model, "creator")
+    assert creator.value == "Bestiarum Miniatures" and creator.confidence == 0.9
+    assert "Bestiarum 2021-10 - Skragoths" in creator.explanation
+    release = env.suggestion(model, "release")
+    assert release.value == {"title": "Skragoths", "date": "2021-10"} and release.confidence == 0.7
+    assert model.confidence == pytest.approx(0.8)  # min(name 0.8, creator 0.9)
+
+
+def test_archive_members_grouped(env):
+    env.add({"Packs/Lich Pack.zip": _zip_bytes({"Lich/Lich_Body.stl": b"b" * 80, "Lich/Lich_Base.stl": b"a" * 90})})
+    env.index()
+    assert env.session.scalar(select(func.count()).select_from(Location).where(Location.member_path.is_not(None))) == 2
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Lich"
+    assert sorted(vf.part for vf in env.vfiles(model)) == ["Base", "Body"]
+    assert all(env.session.get(Location, vf.location_id).member_path for vf in env.vfiles(model))
+
+
+def test_same_hash_one_variant_file(env):
+    env.add({"Wyrm/Supported/Wyrm.stl": b"same bytes" * 10, "Wyrm/STL/Wyrm.stl": b"same bytes" * 10}).index()
+    stats = env.group()
+    (model,) = env.models()
+    assert len(env.vfiles(model)) == 1 and stats.files_grouped == 1
+
+
+def test_leftover_copy_skipped(env):
+    env.add({"Golem/Golem.stl": b"golem" * 20, "_cleanup/Golem/Golem.stl": b"golem" * 20}).index()
+    stats = env.group()
+    assert stats.skipped_leftover == 1
+    (model,) = env.models()
+    (vf,) = env.vfiles(model)
+    assert not env.session.get(Location, vf.location_id).is_leftover
+
+
+def test_leftover_only_copy_still_grouped(env):
+    env.add({"_cleanup/Imp/Imp.stl": 100}).index()
+    stats = env.group()
+    assert stats.skipped_leftover == 0
+    assert [m.name for m in env.models()] == ["Imp"]
+
+
+def test_regroup_idempotent(env):
+    env.add({
+        "Behir/Supported/Behir_Body_Supported.stl": 100,
+        "Behir/Behir.png": 50,
+        "new/Goblin_Archer_32mm.stl": 110,
+        "Packs/Lich.zip": _zip_bytes({"Lich_Body.stl": b"b" * 80}),
+    }).index()
+    first = env.group()
+    assert first.candidates_new == 3
+    before = env.counts()
+    second = env.group()
+    assert (second.candidates_new, second.candidates_updated, second.files_grouped) == (0, 0, 0)
+    assert env.counts() == before
+
+
+def test_new_file_updates_candidate_in_place(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    env.add({"Behir/Behir_Head.stl": 120}).index()
+    stats = env.group()
+    assert (stats.candidates_new, stats.candidates_updated, stats.files_grouped) == (0, 1, 1)
+    (model,) = env.models()
+    assert sorted(vf.part for vf in env.vfiles(model)) == ["Body", "Head"]
+    assert env.session.scalar(select(func.count()).select_from(Suggestion).where(
+        Suggestion.model_id == model.id, Suggestion.field == "name", Suggestion.status == "pending")) == 1
+
+
+def test_vanished_file_keeps_variant_file(env):
+    env.add({"Behir/Behir_Body.stl": 100, "Behir/Behir_Head.stl": 120}).index()
+    env.group()
+    (env.src / "Behir" / "Behir_Head.stl").unlink()
+    env.index()
+    env.group()
+    (model,) = env.models()
+    vfs = env.vfiles(model)
+    assert len(vfs) == 2
+    assert sorted(env.session.get(Location, vf.location_id).missing for vf in vfs) == [False, True]
+
+
+def test_accepted_model_untouched_and_add_files_suggested(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    model.status = "accepted"
+    env.session.commit()
+    before = sorted((vf.variant_id, vf.file_id, vf.part) for vf in env.vfiles(model))
+    pending_before = env.session.scalars(select(Suggestion).where(Suggestion.status == "pending")).all()
+    env.add({"Behir/Behir_Head.stl": 120}).index()
+    stats = env.group()
+    assert stats.add_file_suggestions == 1 and stats.candidates_new == 0
+    assert sorted((vf.variant_id, vf.file_id, vf.part) for vf in env.vfiles(model)) == before
+    new_loc = env.session.scalars(select(Location).where(Location.rel_path == "Behir/Behir_Head.stl")).one()
+    add = env.suggestion(model, "add_files")
+    assert add.value["file_ids"] == [new_loc.file_id]
+    assert add.rule_id is not None and "Behir" in add.explanation
+    assert env.session.scalars(select(Suggestion).where(Suggestion.status == "pending", Suggestion.field != "add_files")).all() == pending_before
+    # A rerun keeps one pending add_files suggestion; a further new file replaces it.
+    env.group()
+    assert env.session.scalar(select(func.count()).select_from(Suggestion).where(Suggestion.field == "add_files")) == 1
+    env.add({"Behir/Behir_Tail.stl": 130}).index()
+    assert env.group().add_file_suggestions == 1
+    add = env.suggestion(model, "add_files")
+    assert len(add.value["file_ids"]) == 2
+    assert env.session.scalar(select(func.count()).select_from(Suggestion).where(
+        Suggestion.field == "add_files", Suggestion.status == "superseded")) == 1
+
+
+def test_ignored_model_left_alone(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    model.status = "ignored"
+    env.session.commit()
+    before = env.counts()
+    env.add({"Behir/Behir_Head.stl": 120}).index()
+    stats = env.group()
+    assert (stats.candidates_new, stats.add_file_suggestions, stats.files_grouped) == (0, 0, 0)
+    assert env.counts() == before
+
+
+def test_images_feed_thumbnail_only(env):
+    env.add({
+        "Behir/Behir.stl": 100,
+        "Behir/small.png": 10,
+        "Behir/Renders/big.jpg": 300,
+        "Promo/poster.png": 500,
+    }).index()
+    env.group()
+    (model,) = env.models()  # images alone never make a model
+    assert {vf.format for vf in env.vfiles(model)} == {"stl"}
+    big = env.session.scalars(select(Location).where(Location.rel_path == "Behir/Renders/big.jpg")).one()
+    thumb = env.suggestion(model, "thumbnail")
+    assert thumb.value == big.file_id and thumb.confidence == 0.6
+    assert "big.jpg" in thumb.explanation
+
+
+def test_scope_prefix_limits_and_is_not_a_name(env):
+    env.add({"Downloads/Goblin.stl": 100, "Other/Orc/Orc.stl": 120}).index()
+    env.group(InboxScope("imp", "Downloads"))
+    assert [(m.name, m.scope_key) for m in env.models()] == [("Goblin", "imp||goblin")]
+
+
+def test_suggestion_explanations_have_rule_ids(env):
+    env.add({
+        "Behir/Supported/Behir_Body_Supported.stl": 100,
+        "Behir/Behir.png": 50,
+        "Hydra/Hydra.lys": 80,
+        "new/Goblin_Archer.stl": 110,
+    }).index()
+    env.group()
+    suggestions = env.session.scalars(select(Suggestion)).all()
+    assert {s.field for s in suggestions} >= {"name", "print_type", "thumbnail"}
+    for s in suggestions:
+        assert s.explanation and s.rule_id is not None, (s.field, s.explanation)
+        assert env.session.get(Rule, s.rule_id) is not None
+    behir = env.session.scalars(select(Model).where(Model.name == "Behir")).one()
+    name = env.suggestion(behir, "name")
+    assert name.explanation == 'Name from folder "Behir" (rule normalize/name-segment)'
+    assert env.suggestion(behir, "print_type").value == "resin"
+    hydra = env.session.scalars(select(Model).where(Model.name == "Hydra")).one()
+    assert env.suggestion(hydra, "print_type").value == "resin"
+    goblin = env.session.scalars(select(Model).where(Model.name == "Goblin Archer")).one()
+    either = env.suggestion(goblin, "print_type")
+    assert (either.value, either.confidence) == ("either", 0.5)
+
+
+# ---------------------------------------------------------------- config
+
+
+def _toml(tmp_path, body):
+    f = tmp_path / "haversack.toml"
+    f.write_text(body)
+    return f
+
+
+ROOTS = '''
+[[roots]]
+name = "dl"
+path = "dl"
+kind = "consolidated"
+
+[[roots]]
+name = "imp"
+path = "imp"
+kind = "import"
+'''
+
+
+def test_inbox_scopes_config(tmp_path):
+    cfg = load_config(_toml(tmp_path, ROOTS + '[[inbox.scopes]]\nroot = "dl"\nprefix = "Downloads/"\n'))
+    assert cfg.inbox_scopes == [InboxScope("dl", "Downloads")]
+    assert cfg.all_inbox_scopes() == [InboxScope("dl", "Downloads"), InboxScope("imp", "")]
+
+
+def test_inbox_scope_unknown_root_rejected(tmp_path):
+    with pytest.raises(ValueError, match="nowhere"):
+        load_config(_toml(tmp_path, ROOTS + '[[inbox.scopes]]\nroot = "nowhere"\n'))
+
+
+# ---------------------------------------------------------------- worker
+
+
+def test_hash_job_chains_group(env):
+    from haversack.db.models import Job
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    env.add({"Behir/Behir_Body.stl": 100})
+    sync_roots(env.session, env.cfg)
+    scan_root(env.session, env.cfg, "imp")
+    enqueue(env.session, "hash", {"mode": "all"})
+    run_worker(env.cfg, once=True)
+    env.session.expire_all()
+    (group,) = env.session.scalars(select(Job).where(Job.kind == "group")).all()
+    assert group.status == "done" and group.progress["candidates_new"] == 1
+    assert group.progress["scopes"] == [{"root": "imp", "prefix": "", "candidates_new": 1, "candidates_updated": 0,
+                                         "files_grouped": 1, "add_file_suggestions": 0, "skipped_leftover": 0}]
+    assert [m.name for m in env.models()] == ["Behir"]
+
+
+def test_hash_job_without_scopes_does_not_group(tmp_path):
+    from haversack.db.models import Job
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    src = make_tree(tmp_path / "lib", {"a.stl": 100})
+    cfg = Config(data_dir=tmp_path / "data", roots=[RootConfig(name="lib", path=src, kind="library")],
+                 leftover_patterns=[])
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    try:
+        enqueue(session, "hash", {"mode": "all"})
+        run_worker(cfg, once=True)
+        assert session.scalars(select(Job).where(Job.kind == "group")).all() == []
+    finally:
+        session.close()
+        engine.dispose()

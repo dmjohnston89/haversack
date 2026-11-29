@@ -46,6 +46,14 @@ class ConsolidateConfig:
 
 
 @dataclass(frozen=True)
+class InboxScope:
+    """A part of a root whose files the import inbox groups: `prefix` is a folder path ("" = the whole root)."""
+
+    root: str  # name of a [[roots]] entry
+    prefix: str = ""
+
+
+@dataclass(frozen=True)
 class AccessConfig:
     team_domain: str  # bare hostname, e.g. example.cloudflareaccess.com
     audience: str
@@ -73,10 +81,20 @@ class Config:
     owner_emails: tuple[str, ...] = ()  # lowercased, stripped
     lan_owner_port: int | None = None
     lan_allowed_hosts: tuple[str, ...] = ()  # extra Host names the LAN port accepts, lowercased, no ports
+    inbox_scopes: list[InboxScope] = field(default_factory=list)  # as configured; see all_inbox_scopes
 
     def __post_init__(self) -> None:
         if self.db_path is None:
             self.db_path = self.data_dir / "haversack.db"
+
+    def all_inbox_scopes(self) -> list[InboxScope]:
+        """The configured scopes plus every root of kind "import" (whole root), without duplicates."""
+        scopes = list(dict.fromkeys(self.inbox_scopes))
+        for root in self.roots:
+            whole = InboxScope(root.name)
+            if root.kind == "import" and whole not in scopes:
+                scopes.append(whole)
+        return scopes
 
 
 def _parse_root(raw: dict) -> RootConfig:
@@ -163,6 +181,20 @@ def _parse_consolidate(raw: dict, base: str, roots: list[RootConfig]) -> Consoli
     return ConsolidateConfig(target=target, sources=sources)
 
 
+def _parse_inbox(raw: dict, roots: list[RootConfig]) -> list[InboxScope]:
+    root_names = {r.name for r in roots}
+    scopes: list[InboxScope] = []
+    for item in raw.get("scopes", []):
+        root = item.get("root")
+        if root not in root_names:
+            raise ValueError(f"inbox scope: unknown root {root!r} (not in [[roots]])")
+        prefix = str(item.get("prefix", "")).replace("\\", "/").strip("/")
+        if any(part in (".", "..") for part in prefix.split("/")):
+            raise ValueError(f"inbox scope {root!r}: prefix {prefix!r} must not contain '.' or '..'")
+        scopes.append(InboxScope(root=root, prefix=prefix))
+    return scopes
+
+
 def _env(name: str) -> str | None:
     """An environment variable, with unset and empty both meaning None."""
     return os.environ.get(name) or None
@@ -236,6 +268,7 @@ def load_config(path: Path | None = None) -> Config:
     env_hosts = _env("HAVERSACK_LAN_ALLOWED_HOSTS")
     lan_allowed_hosts = _parse_hosts(env_hosts.split(",") if env_hosts else raw.get("lan_allowed_hosts", []))
     access = _parse_access(raw.get("access", {}))
+    inbox_scopes = _parse_inbox(raw.get("inbox", {}), roots)
     config = Config(
         data_dir=data_dir,
         roots=roots,
@@ -249,6 +282,7 @@ def load_config(path: Path | None = None) -> Config:
         owner_emails=owner_emails,
         lan_owner_port=lan_owner_port,
         lan_allowed_hosts=lan_allowed_hosts,
+        inbox_scopes=inbox_scopes,
     )
     _check_paths(config, base)
     return config

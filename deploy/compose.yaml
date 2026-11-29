@@ -29,8 +29,9 @@ services:
       - haversack-data:/data
       # Host path of your STL library share on the NAS.
       - CHANGE_ME_STL_LIBRARY_HOST_PATH:/sources/nas:ro
-      # Host path of the Haversack share on the NAS; its Consolidated folder is mounted.
+      # Host path of the Haversack share on the NAS; its Consolidated and Import folders are mounted.
       - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Consolidated:/sources/consolidated:ro
+      - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Import:/sources/import:ro
     mem_limit: 384m
     healthcheck:
       test: ["CMD", "python", "/app/deploy/healthcheck.py"]
@@ -52,6 +53,7 @@ services:
       # Same host paths as web.
       - CHANGE_ME_STL_LIBRARY_HOST_PATH:/sources/nas:ro
       - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Consolidated:/sources/consolidated:ro
+      - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Import:/sources/import:ro
     mem_limit: 1536m
     # The image healthcheck probes the web ports, which the worker does not serve.
     healthcheck:

@@ -16,7 +16,8 @@ published image `ghcr.io/<github-user>/haversack`.
    (`<team>.cloudflareaccess.com`) and the application's **AUD tag**.
 
 2. **Find the share paths and a uid/gid.** You need the NAS host path of each of the two
-   shares (your STL library, and the Haversack share that holds the `Consolidated` folder),
+   shares (your STL library, and the Haversack share that holds the `Consolidated` and
+   `Import` folders; create an empty `Import` folder there if it does not exist yet),
    and the numeric uid and gid of a NAS user who can read both. Over SSH, `id <user>` prints
    the ids and `ls /volume*` shows the volumes and shares. Confirm each path in the UGOS
    file manager before you use it. The usual uid:gid is 1000:1000.
@@ -67,14 +68,25 @@ refuses to start until /data is writable by its user.
 
 ## First start
 
-On first start the container copies a default config to `/data/haversack.toml` (the two
-read-only roots, `nas` and `consolidated`). It never overwrites an existing file, so edits
+On first start the container copies a default config to `/data/haversack.toml` (the
+read-only roots `nas`, `consolidated` and `import`). It never overwrites an existing file, so edits
 you make there survive updates. If `/data` is not writable by the container user, the
 container exits with `/data is not writable by uid N; use 1000:1000 or chown the volume`;
 fix the `user:` value in the Project.
 
 The web container is considered healthy when `/api/health` answers on 8080 (or 8081). The
 worker starts only after that, so the two never race to migrate a new database.
+
+## Import inbox
+
+New downloads go in the `Import` folder of the Haversack share. Both services mount it
+read-only with `CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Import:/sources/import:ro`, and it is the
+`import` root in the default config. Every root of kind `import` is in the import inbox; the
+default config also adds the `Downloads` folder of `consolidated` as an `[[inbox.scopes]]`
+entry (`root` and `prefix`). After each hash job the worker queues a `group` job that groups
+the scoped files into candidate models with suggestions. If you already have a
+`/data/haversack.toml` from an earlier version, add the `import` root and the scope to it by
+hand (it is never overwritten).
 
 ## If the UGOS app can't do something
 

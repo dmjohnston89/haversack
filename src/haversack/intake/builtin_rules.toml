@@ -416,3 +416,52 @@ kind = "normalize"
 name = "date-hint-month-n"
 op = 'date_hint'
 pattern = '^month(?P<n>\d+)_(?P<monthname>[a-z]+)(?P<year>\d{4})_'
+
+# --- suggestion sources (spec 8.4): ids for explanations when no token rule fired ---
+# These ops are ignored by normalize_segment; intake/suggest.py looks them up by op.
+[[rule]]
+kind = "normalize"
+name = "name-segment"
+op = 'name_segment'
+
+[[rule]]
+kind = "normalize"
+name = "name-stem"
+op = 'name_stem'
+
+[[rule]]
+kind = "normalize"
+name = "creator-patreon-month-year"
+op = 'creator_pattern'
+pattern = '^(?P<name>.+?)\s+-\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(?:19|20)\d{2}$'
+
+[[rule]]
+kind = "normalize"
+name = "creator-patreon-word"
+op = 'creator_pattern'
+pattern = '^(?P<name>.+?)[\s_-]+patreon\b'
+
+[[rule]]
+kind = "normalize"
+name = "print-type-resin"
+op = 'print_type_resin'
+
+[[rule]]
+kind = "normalize"
+name = "print-type-either"
+op = 'print_type_either'
+
+[[rule]]
+kind = "normalize"
+name = "purchased-release"
+op = 'purchased_release'
+
+[[rule]]
+kind = "normalize"
+name = "thumbnail-image"
+op = 'thumbnail_image'
+
+[[rule]]
+kind = "normalize"
+name = "add-files-accepted"
+op = 'add_files'

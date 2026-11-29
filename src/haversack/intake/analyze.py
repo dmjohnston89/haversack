@@ -1,0 +1,162 @@
+"""Path analysis for one indexed file (spec 8.3 steps 1-4): segments, model name, prefix, variant tokens.
+
+A Location's path is its directory segments, then for an archive member the archive's stem (as a
+folder-like segment) and the member's own directory segments; nested archives repeat that. The
+file name is the member's (or the loose file's) name. Pure apart from looking up archive rows.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from haversack.db.models import Location
+from haversack.intake.classify import SegClass, classify_segment
+from haversack.intake.normalize import NormSeg, make_key, normalize_segment
+from haversack.intake.rules import RuleSet
+from haversack.intake.tokens import Tokens, detect_tokens, model_stem, strip_extension
+
+
+@dataclass(frozen=True)
+class Seg:
+    raw: str
+    norm: NormSeg
+    cls: SegClass
+    archive_id: int | None  # container: None = the root's loose tree, else the archive Location
+    folder: str  # this folder's path inside its container ("" = the archive itself)
+
+    @property
+    def is_archive(self) -> bool:
+        return self.archive_id is not None and self.folder == ""
+
+
+@dataclass(frozen=True)
+class FileTokens:
+    support: str  # presupported | unsupported | unknown
+    support_rule: int | None
+    scale_mm: int | None
+    edition: str  # "full" when unmarked
+    part: str | None  # humanized ("Arm Left")
+    format: str | None
+
+
+@dataclass(frozen=True)
+class PathInfo:
+    segs: tuple[Seg, ...]
+    filename: str
+    name_index: int | None  # index into segs of the model-name segment; None = name from the file stem
+    name_key: str
+    name_display: str
+    prefix_key: str  # creator/release segment keys above the name, joined by " / "
+    tokens: FileTokens
+
+    def scope_key(self, root: str) -> str:
+        return f"{root}|{self.prefix_key}|{self.name_key}"
+
+
+def humanize(key: str) -> str:
+    return " ".join(w[:1].upper() + w[1:] for w in key.replace("_", " ").split())
+
+
+def display_name(display: str) -> str:
+    return " ".join(display.replace("_", " ").split())
+
+
+def split_scope_key(scope_key: str) -> tuple[str, str, str]:
+    root, _, rest = scope_key.partition("|")
+    prefix, _, name = rest.rpartition("|")
+    return root, prefix, name
+
+
+class Analyzer:
+    """Analyses Locations against one RuleSet, caching per-segment work across files."""
+
+    def __init__(self, rules: RuleSet, archive: Callable[[int], Location | None]):
+        self.rules = rules
+        self._archive = archive
+        self._segs: dict[str, tuple[NormSeg, SegClass]] = {}
+        self._seg_tokens: dict[str, Tokens] = {}
+        self._support_ids = {e.rule_id for e in rules.support_tokens}
+
+    def seg(self, raw: str, archive_id: int | None, folder: str) -> Seg:
+        hit = self._segs.get(raw)
+        if hit is None:
+            norm = normalize_segment(raw, self.rules)
+            hit = self._segs[raw] = (norm, classify_segment(norm, self.rules))
+        return Seg(raw, hit[0], hit[1], archive_id, folder)
+
+    def chain(self, loc: Location) -> tuple[list[Seg], str]:
+        """All segments of `loc`'s path (outermost first) and its file name."""
+        if loc.archive_location_id is None:
+            parts = loc.rel_path.split("/")
+            return [self.seg(p, None, "/".join(parts[: i + 1])) for i, p in enumerate(parts[:-1])], parts[-1]
+        parent = self._archive(loc.archive_location_id)
+        if parent is None:  # should not happen; analyse what the row itself says
+            parts = (loc.member_path or loc.rel_path).split("/")
+            return [self.seg(p, loc.archive_location_id, "/".join(parts[: i + 1])) for i, p in enumerate(parts[:-1])], parts[-1]
+        segs, archive_name = self.chain(parent)
+        segs.append(self.seg(strip_extension(archive_name, parent.ext), parent.id, ""))
+        parts = (loc.member_path or "").split("/")
+        segs += [self.seg(p, parent.id, "/".join(parts[: i + 1])) for i, p in enumerate(parts[:-1])]
+        return segs, parts[-1]
+
+    def seg_tokens(self, seg: Seg) -> Tokens:
+        hit = self._seg_tokens.get(seg.raw)
+        if hit is None:
+            hit = self._seg_tokens[seg.raw] = detect_tokens(seg.norm.display, "", self.rules)
+        return hit
+
+    def support_rule(self, tokens: Tokens) -> int | None:
+        return next((i for i in tokens.fired if i in self._support_ids), None)
+
+    def tokens(self, segs: list[Seg] | tuple[Seg, ...], filename: str, ext: str) -> FileTokens:
+        """Variant tokens from the file name, falling back to the folders (deepest first)."""
+        t = detect_tokens(filename, ext, self.rules)
+        support, support_rule = t.support, self.support_rule(t) if t.support else None
+        scale, edition = t.scale_mm, t.edition
+        for seg in reversed(segs):
+            if support and scale is not None and edition:
+                break
+            st = self.seg_tokens(seg)
+            if support is None and st.support:
+                support, support_rule = st.support, self.support_rule(st)
+            if scale is None and st.scale_mm is not None:
+                scale = st.scale_mm
+            if edition is None and st.edition:
+                edition = st.edition
+        if t.part is not None and edition == t.part:  # "Base" names a part, not a base-only edition
+            edition = None
+        return FileTokens(
+            support=support or "unknown",
+            support_rule=support_rule,
+            scale_mm=scale,
+            edition=edition or "full",
+            part=humanize(t.part) if t.part else None,
+            format=t.format,
+        )
+
+    def analyze(self, loc: Location, skip: int = 0) -> PathInfo:
+        """Analyse `loc`, ignoring its first `skip` loose folders (the scope prefix)."""
+        segs, filename = self.chain(loc)
+        n = 0
+        while n < skip and n < len(segs) and segs[n].archive_id is None:
+            n += 1
+        segs = segs[n:]
+        name_index = next((i for i in range(len(segs) - 1, -1, -1) if segs[i].cls.kind == "name"), None)
+        if name_index is not None:
+            seg = segs[name_index]
+            name_key, name_display = seg.norm.key, display_name(seg.norm.display)
+            above = segs[:name_index]
+        else:
+            stem = model_stem(filename, self.rules, loc.ext)
+            name_key = make_key(stem)
+            name_display = humanize(name_key)
+            above = segs
+        prefix_key = " / ".join(s.norm.key for s in above if s.cls.kind in ("creator", "release"))
+        return PathInfo(
+            segs=tuple(segs),
+            filename=filename,
+            name_index=name_index,
+            name_key=name_key,
+            name_display=name_display,
+            prefix_key=prefix_key,
+            tokens=self.tokens(segs, filename, loc.ext),
+        )
