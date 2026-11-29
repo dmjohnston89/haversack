@@ -1,6 +1,7 @@
 """Pydantic response models for the JSON API."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -91,3 +92,135 @@ class FolderPairOut(BaseModel):
 class MeOut(BaseModel):
     email: str | None
     role: str
+
+
+# --- review inbox ---------------------------------------------------------------------------------
+
+
+class InboxRow(BaseModel):
+    id: int
+    name: str
+    status: str
+    creator: str | None  # the set creator, else the pending suggestion
+    files: int
+    variants: int
+    confidence: float | None
+    root: str | None
+    prefix: str  # the folder holding the model's files ("" at the root)
+    thumbnail_file_id: int | None
+
+
+class InboxPage(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: list[InboxRow]
+
+
+class InboxFileOut(BaseModel):
+    id: int  # variant_file id
+    file_id: int
+    path: str
+    part: str | None
+    format: str | None
+    size: int
+
+
+class InboxVariantOut(BaseModel):
+    id: int
+    support: str
+    scale_mm: int | None
+    edition: str | None
+    files: list[InboxFileOut]
+
+
+class SuggestionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    field: str
+    value: dict | list | str | int | float | bool | None
+    confidence: float | None
+    rule_id: int | None
+    explanation: str | None
+    status: str
+
+
+class SegmentOut(BaseModel):
+    raw: str
+    display: str
+    key: str
+    kind: str  # noise | creator | release | bucket | name
+    role: str  # kind, or "part" for a part-only name segment
+    rule_ids: list[int]
+
+
+class InboxDetail(BaseModel):
+    id: int
+    name: str
+    status: str
+    confidence: float | None
+    scope_key: str | None
+    root: str | None
+    creator: str | None
+    release: dict | None
+    print_type: str | None
+    purchased: bool | None
+    tags: list[str]
+    notes: str | None
+    thumbnail_file_id: int | None
+    pinned_fields: list[str]
+    variants: list[InboxVariantOut]
+    suggestions: list[SuggestionOut]
+    segments: list[SegmentOut]
+
+
+class InboxActionIn(BaseModel):
+    action: Literal["accept", "set_field", "merge", "split", "ignore", "accept_add_files"]
+    ids: list[int] = []
+    field: str | None = None
+    value: dict | list | str | int | float | bool | None = None
+    into_id: int | None = None
+    variant_ids: list[int] = []
+    file_ids: list[int] = []
+    suggestion_id: int | None = None
+
+
+class InboxActionOut(BaseModel):
+    batch_id: int
+    model_id: int | None = None  # the new model of a split
+
+
+class UndoOut(BaseModel):
+    batch_id: int | None  # None: nothing to undo
+
+
+class LearnIn(BaseModel):
+    type: Literal["segment", "alias"]
+    segment_key: str
+    kind: Literal["noise", "bucket"] | None = None
+    creator: str | None = None
+
+
+class LearnOut(BaseModel):
+    batch_id: int
+    rule_id: int
+    affected: int
+
+
+class PreviewOut(BaseModel):
+    affected: int
+
+
+class InboxStatsOut(BaseModel):
+    candidates: int
+    accepted_as_is: int
+    accepted_fixed: int
+    fixed_by_field: dict[str, int]
+    merged: int
+    split: int
+    ignored: int
+    pending: int
+    files_in_accepted: int
+    accept_rate: float | None
+    fix_rate: float | None

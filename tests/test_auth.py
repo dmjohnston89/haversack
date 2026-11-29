@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from haversack.api.app import create_app
 from haversack.api.auth import AccessVerifier, AuthError, AuthUnavailable
+from haversack.api.inbox import router as inbox_router
 from haversack.api.routes import router as api_router
 from haversack.config import AccessConfig, Config
 
@@ -175,7 +176,7 @@ def test_every_route_protected(tmp_path):
     viewer = hdr(email="friend@example.com")
     with TestClient(app) as c:
         checked = 0
-        for route in api_router.routes:
+        for route in [*api_router.routes, *inbox_router.routes]:
             if not isinstance(route, APIRoute) or not route.path.startswith("/api/"):
                 continue
             if route.path in ("/api/health", "/api/me"):
@@ -187,7 +188,7 @@ def test_every_route_protected(tmp_path):
                 assert c.request(method, path, headers=viewer).status_code == 403, path
                 assert c.request(method, path).status_code == 401, path
                 checked += 1
-        assert checked >= 6
+        assert checked >= 16
 
 
 def test_lan_mode_owner(tmp_path):
@@ -249,8 +250,9 @@ def test_algorithm_pinned_to_rs256(monkeypatch):
 
 
 def test_api_router_is_only_api_router(tmp_path):
+    """Every /api route comes from the two routers test_every_route_protected walks."""
     app = build(tmp_path)
-    covered = {id(r) for r in api_router.routes}
+    covered = {id(r) for r in [*api_router.routes, *inbox_router.routes]}
     flat = []
     for r in app.routes:
         inner = getattr(r, "original_router", None)

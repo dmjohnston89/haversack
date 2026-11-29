@@ -1,0 +1,366 @@
+"""Review-inbox API (spec 8.5). Owner only: every route depends on `require_owner`.
+
+Each write action runs in the request's session and commits once; any error rolls it back,
+so an action never leaves partial state.
+"""
+
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import exists, func, or_, select
+from sqlalchemy.orm import Session
+
+from haversack.api import schemas
+from haversack.api.auth import require_owner
+from haversack.api.routes import SessionDep
+from haversack.archives.paths import member_cache_path
+from haversack.db.models import (
+    Creator, File, Job, Location, Model, Release, SourceRoot, Suggestion, Variant, VariantFile,
+)
+from haversack.intake import actions
+from haversack.intake.analyze import Analyzer, split_scope_key
+from haversack.intake.rules import active_rules
+from haversack.intake.stats import inbox_stats
+from haversack.jobs.queue import enqueue
+from haversack.sources.readonly import fs_path, open_ro
+
+router = APIRouter(prefix="/api", dependencies=[Depends(require_owner)])
+
+IMAGE_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
+}
+_CHUNK = 64 * 1024
+Sort = Literal["confidence_desc", "confidence_asc", "name", "files", "newest"]
+
+
+def _run(session: Session, fn, *args, **kwargs):
+    """Run one action and commit; roll back and answer with its status on any failure."""
+    try:
+        result = fn(session, *args, **kwargs)
+        session.commit()
+    except actions.ActionError as exc:
+        session.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+    except Exception:
+        session.rollback()
+        raise
+    return result
+
+
+def _root_of(scope_key: str | None) -> str | None:
+    if not scope_key:
+        return None
+    return split_scope_key(scope_key)[0].split("/", 1)[0]
+
+
+def _under(column, prefix: str):
+    return (column > prefix + "/") & (column < prefix + "0")
+
+
+def _pending_value(session: Session, model_ids: list[int], field: str) -> dict[int, object]:
+    if not model_ids:
+        return {}
+    rows = session.execute(
+        select(Suggestion.model_id, Suggestion.value)
+        .where(Suggestion.model_id.in_(model_ids), Suggestion.field == field, Suggestion.status == "pending")
+        .order_by(Suggestion.id)
+    )
+    return {mid: value for mid, value in rows}
+
+
+def _folder(locs: list[Location]) -> str:
+    dirs = [os.path.dirname(loc.rel_path) if loc.member_path is None else loc.rel_path for loc in locs]
+    if not dirs:
+        return ""
+    common = os.path.commonprefix([d.split("/") for d in dirs])
+    return "/".join(common)
+
+
+@router.get("/inbox", response_model=schemas.InboxPage)
+def inbox_list(
+    session: SessionDep,
+    status: Literal["candidate", "accepted", "ignored"] = "candidate",
+    min_conf: float | None = None,
+    max_conf: float | None = None,
+    root: str | None = None,
+    prefix: str | None = None,
+    creator: str | None = None,
+    q: str | None = None,
+    sort: Sort = "confidence_desc",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> schemas.InboxPage:
+    where = [Model.status == status]
+    if min_conf is not None:
+        where.append(Model.confidence >= min_conf)
+    if max_conf is not None:
+        where.append(Model.confidence <= max_conf)
+    if root:
+        where.append(or_(
+            (Model.scope_key > root + "|") & (Model.scope_key < root + "}"),
+            _under(Model.scope_key, root),
+        ))
+    if prefix and prefix.strip("/"):
+        p = prefix.strip("/")
+        where.append(exists(
+            select(VariantFile.id)
+            .join(Variant, Variant.id == VariantFile.variant_id)
+            .join(Location, Location.id == VariantFile.location_id)
+            .where(Variant.model_id == Model.id, _under(Location.rel_path, p))
+        ))
+    if creator:
+        c = creator.strip().lower()
+        where.append(or_(
+            exists(select(Creator.id).where(Creator.id == Model.creator_id, func.lower(Creator.name) == c)),
+            exists(select(Suggestion.id).where(
+                Suggestion.model_id == Model.id, Suggestion.field == "creator", Suggestion.status == "pending",
+                func.lower(func.json_extract(Suggestion.value, "$")) == c,
+            )),
+        ))
+    if q:
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append(Model.name.ilike(f"%{escaped}%", escape="\\"))
+    files = (
+        select(func.count(VariantFile.id))
+        .join(Variant, Variant.id == VariantFile.variant_id)
+        .where(Variant.model_id == Model.id)
+        .correlate(Model)
+        .scalar_subquery()
+    )
+    order = {
+        "confidence_desc": (Model.confidence.desc().nulls_last(), Model.id),
+        "confidence_asc": (Model.confidence.asc().nulls_first(), Model.id),
+        "name": (func.lower(Model.name), Model.id),
+        "files": (files.desc(), Model.id),
+        "newest": (Model.id.desc(),),
+    }[sort]
+    total = session.scalar(select(func.count()).select_from(Model).where(*where)) or 0
+    models = session.scalars(
+        select(Model).where(*where).order_by(*order).offset((page - 1) * page_size).limit(page_size)
+    ).all()
+    ids = [m.id for m in models]
+    file_counts: dict[int, int] = {}
+    variant_counts: dict[int, int] = {}
+    locs: dict[int, list[Location]] = {}
+    if ids:
+        variant_counts = dict(session.execute(
+            select(Variant.model_id, func.count()).where(Variant.model_id.in_(ids)).group_by(Variant.model_id)
+        ).all())
+        for mid, loc in session.execute(
+            select(Variant.model_id, Location)
+            .join(VariantFile, VariantFile.variant_id == Variant.id)
+            .join(Location, Location.id == VariantFile.location_id, isouter=True)
+            .where(Variant.model_id.in_(ids))
+        ):
+            file_counts[mid] = file_counts.get(mid, 0) + 1
+            if loc is not None:
+                locs.setdefault(mid, []).append(loc)
+    creators = {c.id: c.name for c in session.scalars(
+        select(Creator).where(Creator.id.in_({m.creator_id for m in models if m.creator_id}))
+    )}
+    pending_creator = _pending_value(session, ids, "creator")
+    pending_thumb = _pending_value(session, ids, "thumbnail")
+    items = []
+    for m in models:
+        thumb = m.thumbnail_file_id
+        if thumb is None and isinstance(pending_thumb.get(m.id), int):
+            thumb = pending_thumb[m.id]
+        items.append(schemas.InboxRow(
+            id=m.id, name=m.name, status=m.status,
+            creator=creators.get(m.creator_id) if m.creator_id else pending_creator.get(m.id),
+            files=file_counts.get(m.id, 0), variants=variant_counts.get(m.id, 0), confidence=m.confidence,
+            root=_root_of(m.scope_key), prefix=_folder(locs.get(m.id, [])), thumbnail_file_id=thumb,
+        ))
+    return schemas.InboxPage(total=total, page=page, page_size=page_size, items=items)
+
+
+@router.get("/inbox/stats", response_model=schemas.InboxStatsOut)
+def inbox_stats_route(session: SessionDep, scope: str | None = None) -> schemas.InboxStatsOut:
+    return schemas.InboxStatsOut(**inbox_stats(session, scope).as_dict())
+
+
+@router.get("/inbox/learn/preview", response_model=schemas.PreviewOut)
+def learn_preview(
+    session: SessionDep,
+    type: Literal["segment", "alias"],
+    segment_key: str,
+    kind: Literal["noise", "bucket"] | None = None,
+    creator: str | None = None,
+) -> schemas.PreviewOut:
+    rule_kind = "alias" if type == "alias" else kind
+    if rule_kind is None:
+        raise HTTPException(422, "a segment rule needs kind")
+    try:
+        n = actions.preview_rule(session, rule_kind, {"segment_key": segment_key, "creator": creator or ""})
+    except actions.ActionError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return schemas.PreviewOut(affected=n)
+
+
+@router.get("/inbox/{model_id}", response_model=schemas.InboxDetail)
+def inbox_detail(model_id: int, session: SessionDep) -> schemas.InboxDetail:
+    model = session.get(Model, model_id)
+    if model is None:
+        raise HTTPException(404, f"no model {model_id}")
+    roots = {r.id: r.name for r in session.scalars(select(SourceRoot))}
+    rows = session.execute(
+        select(Variant, VariantFile, Location, File)
+        .join(VariantFile, VariantFile.variant_id == Variant.id, isouter=True)
+        .join(Location, Location.id == VariantFile.location_id, isouter=True)
+        .join(File, File.id == VariantFile.file_id, isouter=True)
+        .where(Variant.model_id == model.id)
+        .order_by(Variant.id, VariantFile.id)
+    ).all()
+    variants: dict[int, schemas.InboxVariantOut] = {}
+    analyzer = Analyzer(active_rules(session), lambda i: session.get(Location, i))
+    segments: dict[str, schemas.SegmentOut] = {}
+    for v, vf, loc, f in rows:
+        out = variants.get(v.id)
+        if out is None:
+            out = variants[v.id] = schemas.InboxVariantOut(
+                id=v.id, support=v.support, scale_mm=v.scale_mm, edition=v.edition, files=[]
+            )
+        if vf is None:
+            continue
+        path = ""
+        if loc is not None:
+            path = f"{roots.get(loc.root_id, '?')}/{loc.rel_path}" + (f"/{loc.member_path}" if loc.member_path else "")
+            for seg in analyzer.chain(loc)[0]:
+                if seg.raw not in segments:
+                    ids = list(dict.fromkeys([*seg.cls.fired, *seg.norm.fired]))
+                    segments[seg.raw] = schemas.SegmentOut(
+                        raw=seg.raw, display=seg.norm.display, key=seg.norm.key, kind=seg.cls.kind,
+                        role=seg.role, rule_ids=ids,
+                    )
+        out.files.append(schemas.InboxFileOut(
+            id=vf.id, file_id=vf.file_id, path=path, part=vf.part, format=vf.format, size=f.size if f else 0,
+        ))
+    creator = session.get(Creator, model.creator_id) if model.creator_id else None
+    release = session.get(Release, model.release_id) if model.release_id else None
+    suggestions = session.scalars(
+        select(Suggestion).where(Suggestion.model_id == model.id).order_by(Suggestion.id)
+    ).all()
+    return schemas.InboxDetail(
+        id=model.id, name=model.name, status=model.status, confidence=model.confidence,
+        scope_key=model.scope_key, root=_root_of(model.scope_key),
+        creator=creator.name if creator else None,
+        release={"title": release.title, "date": release.date_hint} if release else None,
+        print_type=model.print_type, purchased=model.purchased, tags=actions.model_tags(session, model.id),
+        notes=model.notes, thumbnail_file_id=model.thumbnail_file_id, pinned_fields=list(model.pinned_fields or []),
+        variants=list(variants.values()),
+        suggestions=[schemas.SuggestionOut.model_validate(s) for s in suggestions],
+        segments=list(segments.values()),
+    )
+
+
+@router.post("/inbox/actions", response_model=schemas.InboxActionOut)
+def inbox_action(body: schemas.InboxActionIn, session: SessionDep) -> schemas.InboxActionOut:
+    if body.action == "accept":
+        return schemas.InboxActionOut(batch_id=_run(session, actions.accept, body.ids))
+    if body.action == "ignore":
+        return schemas.InboxActionOut(batch_id=_run(session, actions.ignore, body.ids))
+    if body.action == "set_field":
+        if body.field is None:
+            raise HTTPException(422, "set_field needs field")
+        return schemas.InboxActionOut(batch_id=_run(session, actions.set_field, body.ids, body.field, body.value))
+    if body.action == "merge":
+        if body.into_id is None:
+            raise HTTPException(422, "merge needs into_id")
+        return schemas.InboxActionOut(batch_id=_run(session, actions.merge, body.ids, body.into_id))
+    if body.action == "split":
+        if len(body.ids) != 1:
+            raise HTTPException(422, "split takes exactly one model id")
+        batch_id, new_id = _run(session, actions.split, body.ids[0], variant_ids=body.variant_ids,
+                                file_ids=body.file_ids)
+        return schemas.InboxActionOut(batch_id=batch_id, model_id=new_id)
+    # accept_add_files
+    suggestion_id = body.suggestion_id if body.suggestion_id is not None else (body.ids[0] if body.ids else None)
+    if suggestion_id is None:
+        raise HTTPException(422, "accept_add_files needs suggestion_id")
+    return schemas.InboxActionOut(batch_id=_run(session, actions.accept_add_files, suggestion_id))
+
+
+@router.post("/inbox/undo", response_model=schemas.UndoOut)
+def inbox_undo(session: SessionDep) -> schemas.UndoOut:
+    return schemas.UndoOut(batch_id=_run(session, actions.undo_last))
+
+
+@router.post("/inbox/learn", response_model=schemas.LearnOut)
+def inbox_learn(body: schemas.LearnIn, session: SessionDep) -> schemas.LearnOut:
+    if body.type == "segment":
+        if body.kind is None:
+            raise HTTPException(422, "a segment rule needs kind")
+        result = _run(session, actions.learn_segment, body.segment_key, body.kind)
+    else:
+        if not body.creator:
+            raise HTTPException(422, "an alias needs creator")
+        result = _run(session, actions.learn_alias, body.segment_key, body.creator)
+    return schemas.LearnOut(batch_id=result.batch_id, rule_id=result.rule_id, affected=result.affected)
+
+
+@router.post("/inbox/regroup", status_code=202, response_model=schemas.JobOut)
+def inbox_regroup(session: SessionDep) -> Job:
+    return enqueue(session, "group", {})  # {} forces the scoped hash pass and a full regroup
+
+
+# --- image bytes for thumbnails ------------------------------------------------------------------
+
+
+def _inside(path: Path, base: Path) -> Path | None:
+    """`path` resolved (symlinks followed) if it is a regular file inside `base`, else None."""
+    try:
+        real = Path(os.path.realpath(path))
+        base_real = Path(os.path.realpath(base))
+    except OSError:
+        return None
+    if not real.is_relative_to(base_real) or not os.path.isfile(fs_path(real)):
+        return None
+    return real
+
+
+def _source_path(request: Request, session: Session, loc: Location) -> Path | None:
+    config = request.app.state.config
+    if loc.member_path is not None:
+        cached = member_cache_path(session, config, loc)
+        return _inside(cached, config.data_dir / "cache" / "archives") if cached is not None else None
+    root = session.get(SourceRoot, loc.root_id)
+    if root is None or not root.enabled:
+        return None
+    base = Path(root.path)
+    return _inside(base.joinpath(*loc.rel_path.split("/")), base)
+
+
+def _stream(path: Path) -> Iterator[bytes]:
+    with open_ro(path) as fh:
+        while chunk := fh.read(_CHUNK):
+            yield chunk
+
+
+@router.get("/files/{file_id}/content")
+def file_content(file_id: int, request: Request, session: SessionDep) -> StreamingResponse:
+    f = session.get(File, file_id)
+    media = IMAGE_TYPES.get((f.ext or "").lower()) if f is not None else None
+    if f is None or f.kind != "image" or media is None:
+        raise HTTPException(404, "no such image")
+    locs = session.scalars(
+        select(Location)
+        .where(Location.file_id == f.id, Location.missing.is_(False))
+        .order_by(Location.is_leftover, Location.priority.desc(), Location.id)
+    ).all()
+    for loc in locs:
+        path = _source_path(request, session, loc)
+        if path is not None:
+            return StreamingResponse(
+                _stream(path), media_type=media,
+                headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+            )
+    raise HTTPException(404, "image not available")

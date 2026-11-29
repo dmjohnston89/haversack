@@ -1,0 +1,180 @@
+"""Review-inbox API: owner round-trip, viewer 403s, cross-site writes, image content."""
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from typer.testing import CliRunner
+
+from haversack.api.app import create_app
+from haversack.api.inbox import router as inbox_router
+from haversack.cli import app as cli_app
+from haversack.db.models import File, Job, Location
+from test_auth import build, hdr
+from test_intake_group import Env, _zip_bytes
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic-image" * 20
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = Env(tmp_path)
+    e.add({
+        "Behir/Supported/Behir_Body_Supported.stl": 100,
+        "Behir/Behir.png": PNG,
+        "Behir Extras/Behir_Head_Supported.stl": 120,
+        "Ogre/Supported/Ogre_Body_Supported.stl": 130,
+        "Ogre/Unsupported/Ogre_Body_Unsupported.stl": 140,
+        "Packs/Imp.zip": _zip_bytes({"Imp/Imp.stl": b"imp-mesh" * 30, "Imp/Imp.png": PNG + b"zip"}),
+    }).index().group()
+    yield e
+    e.session.close()
+    e.engine.dispose()
+
+
+@pytest.fixture
+def client(env):
+    with TestClient(create_app(env.cfg, "lan"), base_url="http://127.0.0.1") as c:
+        yield c
+
+
+def _rows(client, **params):
+    r = client.get("/api/inbox", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _by_name(client):
+    return {row["name"]: row for row in _rows(client)["items"]}
+
+
+def test_list_detail_actions_round_trip(client):
+    page = _rows(client)
+    assert page["total"] == 4 and page["page"] == 1
+    rows = _by_name(client)
+    behir = rows["Behir"]
+    assert (behir["files"], behir["variants"], behir["root"], behir["prefix"]) == (1, 1, "imp", "Behir/Supported")
+    assert behir["thumbnail_file_id"] is not None
+    assert [r["name"] for r in _rows(client, q="behir", sort="name")["items"]] == ["Behir", "Behir Extras"]
+    assert [r["name"] for r in _rows(client, prefix="Ogre")["items"]] == ["Ogre"]
+    assert _rows(client, sort="files")["items"][0]["name"] == "Ogre"
+    assert _rows(client, root="imp")["total"] == 4 and _rows(client, root="elsewhere")["total"] == 0
+    assert _rows(client, min_conf=0.99)["total"] == 0
+
+    detail = client.get(f"/api/inbox/{behir['id']}").json()
+    assert detail["name"] == "Behir" and detail["status"] == "candidate"
+    (variant,) = detail["variants"]
+    assert variant["support"] == "presupported"
+    assert variant["files"][0]["path"] == "imp/Behir/Supported/Behir_Body_Supported.stl"
+    assert variant["files"][0]["size"] == 100 and variant["files"][0]["format"] == "stl"
+    name = next(s for s in detail["suggestions"] if s["field"] == "name")
+    assert name["rule_id"] is not None and name["explanation"]
+    segs = {s["raw"]: s for s in detail["segments"]}
+    assert segs["Behir"]["kind"] == "name" and segs["Supported"]["kind"] == "noise"
+    assert segs["Supported"]["rule_ids"]
+    assert client.get("/api/inbox/999999").status_code == 404
+
+    extras = rows["Behir Extras"]
+    r = client.post("/api/inbox/actions", json={"action": "merge", "ids": [extras["id"]], "into_id": behir["id"]})
+    assert r.status_code == 200, r.text
+    merge_batch = r.json()["batch_id"]
+    assert _by_name(client)["Behir"]["files"] == 2
+    assert "Behir Extras" not in _by_name(client)
+    r = client.post("/api/inbox/actions", json={"action": "set_field", "ids": [behir["id"]], "field": "name",
+                                                "value": "Behir Prime"})
+    assert r.status_code == 200
+    r = client.post("/api/inbox/actions", json={"action": "accept", "ids": [behir["id"]]})
+    assert r.status_code == 200
+    assert [x["name"] for x in _rows(client, status="accepted")["items"]] == ["Behir Prime"]
+    stats = client.get("/api/inbox/stats").json()
+    assert (stats["accepted_fixed"], stats["merged"], stats["fixed_by_field"]) == (1, 1, {"merge": 1, "name": 1})
+
+    # a failing action changes nothing
+    ogre = rows["Ogre"]
+    r = client.post("/api/inbox/actions", json={"action": "accept", "ids": [ogre["id"], 999999]})
+    assert r.status_code == 404
+    assert _by_name(client)["Ogre"]["id"] == ogre["id"]
+    r = client.post("/api/inbox/actions", json={"action": "split", "ids": [ogre["id"]]})
+    assert r.status_code == 422
+
+    # split, then undo three times walks back accept, set_field and the split... in order
+    ogre_detail = client.get(f"/api/inbox/{ogre['id']}").json()
+    unsup = next(v for v in ogre_detail["variants"] if v["support"] == "unsupported")
+    r = client.post("/api/inbox/actions", json={"action": "split", "ids": [ogre["id"]], "variant_ids": [unsup["id"]]})
+    assert r.status_code == 200 and r.json()["model_id"] is not None
+    assert _rows(client, q="ogre")["total"] == 2
+    assert client.post("/api/inbox/undo").json()["batch_id"] > merge_batch
+    assert _rows(client, q="ogre")["total"] == 1
+    client.post("/api/inbox/undo")
+    client.post("/api/inbox/undo")
+    assert client.post("/api/inbox/undo").json() == {"batch_id": merge_batch}
+    assert set(_by_name(client)) == {"Behir", "Behir Extras", "Ogre", "Imp"}
+
+
+def test_learn_preview_and_regroup(client):
+    r = client.get("/api/inbox/learn/preview", params={"type": "segment", "segment_key": "Packs", "kind": "bucket"})
+    assert r.status_code == 200 and r.json() == {"affected": 1}  # Imp's key loses the "packs" prefix
+    r = client.get("/api/inbox/learn/preview", params={"type": "segment", "segment_key": "Nowhere", "kind": "noise"})
+    assert r.json() == {"affected": 0}
+    r = client.get("/api/inbox/learn/preview", params={"type": "alias", "segment_key": "Behir", "creator": "X"})
+    assert r.json() == {"affected": 1}
+    r = client.post("/api/inbox/learn", json={"type": "alias", "segment_key": "Behir", "creator": "X"})
+    assert r.status_code == 200 and r.json()["affected"] == 1 and r.json()["rule_id"]
+    assert client.post("/api/inbox/learn", json={"type": "segment", "segment_key": "x"}).status_code == 422
+    r = client.post("/api/inbox/regroup")
+    assert r.status_code == 202 and r.json()["kind"] == "group" and r.json()["payload"] == {}
+
+
+def test_image_content(client, env):
+    loose = env.session.scalars(select(Location).where(Location.rel_path == "Behir/Behir.png")).one()
+    r = client.get(f"/api/files/{loose.file_id}/content")
+    assert r.status_code == 200 and r.content == PNG
+    assert r.headers["content-type"] == "image/png"
+    member = env.session.scalars(select(Location).where(Location.member_path == "Imp/Imp.png")).one()
+    r = client.get(f"/api/files/{member.file_id}/content")
+    assert r.status_code == 200 and r.content == PNG + b"zip"
+    mesh = env.session.scalars(select(File).where(File.kind == "mesh")).first()
+    assert client.get(f"/api/files/{mesh.id}/content").status_code == 404
+    assert client.get("/api/files/999999/content").status_code == 404
+
+
+def test_image_content_missing_source_404(client, env):
+    loose = env.session.scalars(select(Location).where(Location.rel_path == "Behir/Behir.png")).one()
+    (env.src / "Behir" / "Behir.png").unlink()
+    assert client.get(f"/api/files/{loose.file_id}/content").status_code == 404
+
+
+def test_viewer_403_on_every_inbox_route(tmp_path):
+    viewer = hdr(email="friend@example.com")
+    checked = 0
+    with TestClient(build(tmp_path)) as c:
+        for route in inbox_router.routes:
+            assert isinstance(route, APIRoute)
+            path = route.path
+            for name in route.param_convertors:
+                path = path.replace("{" + name + "}", "1")
+            for method in route.methods:
+                assert c.request(method, path, headers=viewer).status_code == 403, path
+                checked += 1
+        assert c.get("/api/inbox", headers=hdr()).status_code == 200  # the owner gets in
+    assert checked == 9
+
+
+def test_cross_site_inbox_post_blocked(client):
+    r = client.post("/api/inbox/actions", json={"action": "ignore", "ids": [1]},
+                    headers={"Origin": "https://evil.example.com"})
+    assert r.status_code == 403 and r.json() == {"detail": "Cross-site request blocked"}
+    assert client.post("/api/inbox/undo", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/api/inbox/undo").json() == {"batch_id": None}
+
+
+def test_cli_inbox_stats(env, tmp_path):
+    cfg = tmp_path / "haversack.toml"
+    cfg.write_text(
+        f'data_dir = "{env.cfg.data_dir.as_posix()}"\n'
+        f'[[roots]]\nname = "imp"\npath = "{env.src.as_posix()}"\nkind = "import"\n'
+    )
+    result = CliRunner().invoke(cli_app, ["inbox", "stats", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "candidates" in result.output and "accept_rate" in result.output
+    assert env.session.scalars(select(Job)).all() == []

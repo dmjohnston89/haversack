@@ -29,6 +29,9 @@ consolidate_app = typer.Typer(
 )
 app.add_typer(consolidate_app, name="consolidate")
 
+inbox_app = typer.Typer(help="Import inbox commands.", no_args_is_help=True)
+app.add_typer(inbox_app, name="inbox")
+
 
 @app.callback()
 def main() -> None:
@@ -201,6 +204,36 @@ def _table(headers: list[str], rows: list[list[object]]) -> str:
         if n == 0:
             lines.append("  ".join("-" * w for w in widths))
     return "\n".join(lines)
+
+
+@inbox_app.command("stats")
+def inbox_stats_cmd(
+    scope: str | None = typer.Option(None, "--scope", help='Only models of this scope ("<root>" or "<root>/<prefix>").'),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Accept/fix statistics of the review inbox."""
+    from haversack.intake.stats import inbox_stats
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            s = inbox_stats(session, scope)
+    finally:
+        engine.dispose()
+
+    def rate(value: float | None) -> str:
+        return "-" if value is None else f"{value:.1%}"
+
+    typer.echo(_table(
+        ["candidates", "accepted_as_is", "accepted_fixed", "merged", "split", "ignored", "pending",
+         "files_in_accepted", "accept_rate", "fix_rate"],
+        [[s.candidates, s.accepted_as_is, s.accepted_fixed, s.merged, s.split, s.ignored, s.pending,
+          s.files_in_accepted, rate(s.accept_rate), rate(s.fix_rate)]],
+    ))
+    if s.fixed_by_field:
+        typer.echo("")
+        typer.echo(_table(["fixed_field", "models"], [[k, v] for k, v in s.fixed_by_field.items()]))
 
 
 @reference_app.command("import")
