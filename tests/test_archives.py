@@ -962,3 +962,124 @@ def test_7z_binary_from_env():
         env = {**os.environ, "HAVERSACK_7Z_BIN": value}
         out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
         assert out.stdout.strip() == expected
+
+
+# ---------------------------------------------------------------- unpack triggers for already-indexed archives
+
+
+def _worker_env(tmp_path, files):
+    src = make_tree(tmp_path / "src", files)
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=src, kind="library", priority=50)],
+        leftover_patterns=[], min_dup_size=0, min_free_bytes=0,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    sync_roots(session, cfg)
+    scan_root(session, cfg, "r")  # indexed before archives were unpacked: no unpack job was ever queued
+    return cfg, engine, session
+
+
+def _kinds(session):
+    from haversack.db.models import Job
+
+    session.expire_all()
+    return [j.kind for j in session.scalars(select(Job).order_by(Job.id))]
+
+
+def test_unchanged_rescan_unpacks_already_indexed_archive(tmp_path):
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    cfg, engine, session = _worker_env(tmp_path, {"a.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    try:
+        enqueue(session, "scan", {"root": "r"})
+        run_worker(cfg, once=True)
+        assert [m.member_path for m in _members(session)] == ["one.stl"]
+        assert _kinds(session).count("unpack") == 1
+        enqueue(session, "scan", {"root": "r"})  # unpacked now: nothing more to do
+        run_worker(cfg, once=True)
+        assert _kinds(session).count("unpack") == 1
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_hash_job_unpacks_never_attempted_archive(tmp_path):
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    cfg, engine, session = _worker_env(tmp_path, {"a.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    try:
+        enqueue(session, "hash", {"mode": "candidates"})
+        run_worker(cfg, once=True)
+        assert [m.member_path for m in _members(session)] == ["one.stl"]
+        assert _kinds(session) == ["hash", "unpack", "hash"]
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_retryable_failure_retried_on_next_scan_without_looping(tmp_path, monkeypatch):
+    from haversack.archives import unpack as unpack_mod
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    cfg, engine, session = _worker_env(tmp_path, {"a.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    real = unpack_mod.extract_archive
+
+    def no_space(*a, **k):
+        raise ArchiveTooLarge("not enough free space", retryable=True)
+
+    try:
+        monkeypatch.setattr(unpack_mod, "extract_archive", no_space)
+        enqueue(session, "scan", {"root": "r"})
+        run_worker(cfg, once=True)  # returns: a failed retryable archive does not re-queue itself forever
+        arc = session.scalars(select(Location).where(Location.rel_path == "a.zip")).one()
+        session.refresh(arc)
+        assert arc.unpack_retryable and _members(session) == []
+        assert _kinds(session).count("unpack") == 1
+        monkeypatch.setattr(unpack_mod, "extract_archive", real)
+        enqueue(session, "scan", {"root": "r"})  # unchanged rescan: the next trigger retries it
+        run_worker(cfg, once=True)
+        assert [m.member_path for m in _members(session)] == ["one.stl"]
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_permanent_failure_not_retried_by_scan(tmp_path):
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    cfg, engine, session = _worker_env(tmp_path, {"bad.zip": b"PK\x03\x04 junk"})
+    try:
+        enqueue(session, "scan", {"root": "r"})
+        run_worker(cfg, once=True)
+        assert _kinds(session).count("unpack") == 1
+        enqueue(session, "scan", {"root": "r"})
+        run_worker(cfg, once=True)
+        assert _kinds(session).count("unpack") == 1
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_failure_to_record_a_failure_does_not_stop_the_run(env, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    cfg, session, _src = env({"a.zip": b"PK\x03\x04 junk", "b.zip": _zip_bytes({"two.stl": b"2" * 50})})
+    real_commit = session.commit
+    state = {"armed": True}
+
+    def commit():
+        if state["armed"] and any(isinstance(o, Location) and o.unpack_error for o in session.dirty):
+            state["armed"] = False
+            raise OperationalError("COMMIT", None, Exception("database is locked"))
+        real_commit()
+
+    monkeypatch.setattr(session, "commit", commit)
+    stats = unpack_pending(session, cfg)
+    assert not state["armed"] and stats.failed == 1
+    assert [m.rel_path for m in _members(session)] == ["b.zip"]

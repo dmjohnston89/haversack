@@ -7,6 +7,7 @@ level deeper and no further. A bad archive records its error on the archive Loca
 the run. Writing files is `extract.py`'s job alone; this module only reads sources (via `full_hash`).
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from haversack.archives.extract import ArchiveError, MemberInfo, extract_archive, list_members, volume_role
 from haversack.archives.paths import cache_dir, member_cache_path
@@ -22,6 +23,8 @@ from haversack.config import Config
 from haversack.db.models import File, Location, SourceRoot
 from haversack.kinds import kind_for_ext
 from haversack.scan.hashing import full_hash
+
+logger = logging.getLogger("haversack.unpack")
 
 _RETRY_OK = or_(Location.unpack_error.is_(None), Location.unpack_retryable.is_(True))
 MAX_DEPTH = 1  # archives nested in an archive's members are unpacked; theirs are only recorded
@@ -43,13 +46,23 @@ def _fail(session: Session, stats: UnpackStats, loc: Location, message: str, ret
     loc.unpack_retryable = retryable
     loc.unpack_attempted_at = datetime.now(timezone.utc)
     stats.failed += 1
-    session.commit()
+    try:
+        session.commit()
+    except Exception:  # e.g. a locked database: the archive stays eligible and is tried again next run
+        logger.warning("could not record the unpack failure of location %s", loc.id, exc_info=True)
+        session.rollback()
 
 
 def _clear_failure(loc: Location) -> None:
     loc.unpack_error = None
     loc.unpack_retryable = False
     loc.unpack_attempted_at = None
+
+
+def _succeeded(loc: Location) -> None:
+    """Unpacked (or already unpacked): no failure, but an attempt on record, so it is not "never tried"."""
+    _clear_failure(loc)
+    loc.unpack_attempted_at = datetime.now(timezone.utc)
 
 
 def _ensure_hash(session: Session, stats: UnpackStats, loc: Location, path: Path) -> File | None:
@@ -154,7 +167,7 @@ def _unpack_one(
                 )
                 infos = extracted.members
             _sync_members(session, stats, loc, infos)
-            _clear_failure(loc)
+            _succeeded(loc)
             session.commit()
             if extracted is not None:  # counted once the rows are safely committed
                 stats.archives += 1
@@ -166,7 +179,7 @@ def _unpack_one(
                 .where(Location.archive_location_id == loc.id)
                 .values(is_leftover=loc.is_leftover, priority=loc.priority)
             )
-            _clear_failure(loc)
+            _succeeded(loc)
             session.commit()
     except Exception as exc:  # one bad archive (or one DB error) never stops the run
         session.rollback()
@@ -223,3 +236,44 @@ def unpack_pending(
         if progress is not None:
             progress(stats)
     return stats
+
+
+def unpack_wanted(session: Session, *, retry_failed: bool) -> bool:
+    """Whether an unpack run has work: a live archive (an archive, or a split set's first volume, on an
+    enabled root; or an archive among a top-level archive's members) with no live members yet.
+
+    retry_failed=True (a scan, a manual group): any archive the retry rules allow, retryable failures
+    included. retry_failed=False (after a hash job): only archives never attempted, so an unpack run's own
+    hash job never queues another unpack (every archive an unpack run visits records an attempt).
+    """
+    parent = aliased(Location)
+    eligible = _RETRY_OK if retry_failed else (
+        Location.unpack_error.is_(None) & Location.unpack_attempted_at.is_(None)
+    )
+    top = Location.member_path.is_(None) & or_(
+        Location.kind == "archive", Location.rel_path.op("GLOB")("*.[0-9][0-9][0-9]*")
+    )
+    nested = (
+        Location.member_path.is_not(None) & (Location.kind == "archive")
+        & parent.member_path.is_(None) & parent.missing.is_(False)
+    )
+    if not retry_failed:
+        nested = nested & parent.unpack_error.is_(None)  # a failed parent's run never reaches its members
+    rows = session.execute(
+        select(Location.id, Location.kind, Location.rel_path, Location.member_path)
+        .join(SourceRoot, SourceRoot.id == Location.root_id)
+        .outerjoin(parent, parent.id == Location.archive_location_id)
+        .where(Location.missing.is_(False), SourceRoot.enabled.is_(True), eligible, or_(top, nested))
+    ).all()
+    wanted = []
+    for lid, kind, rel, member in rows:
+        role = volume_role((member or rel).rsplit("/", 1)[-1])
+        if role != "later" and (kind == "archive" or role == "first"):
+            wanted.append(lid)
+    if not wanted:
+        return False
+    with_members = set(session.scalars(
+        select(Location.archive_location_id).distinct()
+        .where(Location.archive_location_id.is_not(None), Location.missing.is_(False))
+    ))
+    return any(lid not in with_members for lid in wanted)

@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from haversack.archives.unpack import unpack_pending
+from haversack.archives.unpack import unpack_pending, unpack_wanted
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
 from haversack.db.models import Job, Location
@@ -30,7 +30,8 @@ Handler = Callable[[Session, Config, dict, Callable[[dict], None]], dict]
 def _scan(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
     sync_roots(session, config)
     stats = scan_root(session, config, payload["root"], progress=lambda s: progress(dataclasses.asdict(s)))
-    if stats.archives_touched:
+    # Also archives indexed before unpacking existed, and retryable failures: an unchanged rescan retries them.
+    if stats.archives_touched or unpack_wanted(session, retry_failed=True):
         enqueue(session, "unpack", {})
     enqueue(session, "hash", {"mode": "candidates"})
     return dataclasses.asdict(stats)
@@ -63,16 +64,22 @@ def _hash(session: Session, config: Config, payload: dict, progress: Callable[[d
     ):
         session.add(Job(kind="group", payload={"trigger": "hash"}, status="queued", attempts=0))
         session.commit()
+    if unpack_wanted(session, retry_failed=False):  # e.g. archives indexed before unpacking existed
+        enqueue(session, "unpack", {})
     return dataclasses.asdict(stats)
 
 
 def _group(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
-    """Group every inbox scope. A manual run (payload {}) first fully hashes the scoped files;
-    a run queued by a hash job ({"trigger": "hash"}) skips that, the hash job just did it."""
+    """Group every inbox scope. A manual run (payload {}, also POST /api/inbox/regroup) first unpacks
+    pending archives (retrying retryable failures) and fully hashes the scoped files; a run queued by a
+    hash job ({"trigger": "hash"}) skips that, the hash job just did it."""
     if payload.get("trigger") != "hash":
+        unpacked = unpack_pending(session, config)
         scoped = inbox_location_clause(session, config)
         if scoped is not None:
             hash_pending(session, config, mode="candidates", full_where=scoped)
+        if unpacked.members:  # members outside the inbox scopes get their regular hash pass
+            enqueue(session, "hash", {"mode": "candidates"})
     return group_all(session, config, progress=progress)
 
 

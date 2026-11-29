@@ -571,3 +571,22 @@ def test_part_folders_join_the_model(env):
     (model,) = env.models()
     assert model.name == "Behir"
     assert sorted(vf.part for vf in env.vfiles(model)) == ["Body", "Head", "Weapon"]  # file name wins
+
+
+def test_manual_group_job_unpacks_already_indexed_archive(env):
+    """An archive scanned before unpacking existed is unpacked, hashed and grouped by a manual group run."""
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    (env.src / "Behir.zip").write_bytes(_zip_bytes({"Behir/Behir_Body.stl": b"b" * 100}))
+    sync_roots(env.session, env.cfg)
+    scan_root(env.session, env.cfg, "imp")  # indexed, never unpacked
+    enqueue(env.session, "group", {})  # what POST /api/inbox/regroup queues
+    run_worker(env.cfg, once=True)
+    group = _jobs(env, "group")[0]
+    assert group.status == "done" and group.progress["candidates_new"] == 1
+    (model,) = env.models()
+    assert model.name == "Behir"
+    assert [vf.location_id for vf in env.vfiles(model)] == [
+        env.session.scalars(select(Location.id).where(Location.member_path == "Behir/Behir_Body.stl")).one()
+    ]
