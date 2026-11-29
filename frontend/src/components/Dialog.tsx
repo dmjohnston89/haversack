@@ -11,7 +11,7 @@ interface Props {
   confirmDisabled?: boolean
 }
 
-/** A small modal: Escape or Cancel closes it, the confirm button gets focus. */
+/** A small modal: Escape or Cancel closes it, Tab stays inside, focus returns to the opener on close. */
 export default function Dialog({ title, children, confirmLabel, onConfirm, onCancel, busy, confirmDisabled }: Props) {
   const titleId = useId()
   const confirmRef = useRef<HTMLButtonElement>(null)
@@ -27,6 +27,21 @@ export default function Dialog({ title, children, confirmLabel, onConfirm, onCan
     ;(first ?? confirmRef.current)?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') cancel.current()
+      if (e.key !== 'Tab' || !boxRef.current) return
+      // Keep Tab inside the dialog.
+      const items = [...boxRef.current.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href]')].filter(
+        (el) => !(el as HTMLButtonElement).disabled,
+      )
+      if (items.length === 0) return
+      const [first, last] = [items[0], items[items.length - 1]]
+      const inside = boxRef.current.contains(document.activeElement)
+      if (e.shiftKey && (document.activeElement === first || !inside)) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+        e.preventDefault()
+        first.focus()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {

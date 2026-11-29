@@ -25,15 +25,28 @@ export type AddFiles = components['schemas']['AddFilesOut']
 
 export const BUSY_MESSAGE = 'Haversack is busy right now. Try again in a moment.'
 
-/** The response data, or an Error carrying the server's detail message (a 5xx reads as "busy"). */
+/** A failed API call: `status` is the HTTP status, the message is fit to show. */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** The response data, or an ApiError carrying the server's detail message (a 5xx reads as "busy"). */
 export async function unwrap<T>(p: Promise<{ data?: T; error?: unknown; response: Response }>): Promise<T> {
   const { data, error, response } = await p
   if (data !== undefined) return data
-  if (response.status >= 500) throw new Error(BUSY_MESSAGE)
+  const status = response.status
+  if (status >= 500) throw new ApiError(BUSY_MESSAGE, status)
+  if (status === 401) throw new ApiError('Login required. Open Haversack through its Cloudflare address.', status)
+  if (status === 403) throw new ApiError('Not allowed: the inbox is for the owner only.', status)
   const detail = (error as { detail?: unknown } | undefined)?.detail
-  if (typeof detail === 'string') throw new Error(detail)
-  if (Array.isArray(detail)) throw new Error(detail.map((d: { msg?: string }) => d.msg ?? String(d)).join('; '))
-  throw new Error(`Request failed (${response.status})`)
+  if (typeof detail === 'string') throw new ApiError(detail, status)
+  if (Array.isArray(detail)) throw new ApiError(detail.map((d: { msg?: string }) => d.msg ?? String(d)).join('; '), status)
+  throw new ApiError(`Request failed (${status})`, status)
 }
 
 /** An inbox action body; the list fields default to empty on the server. */

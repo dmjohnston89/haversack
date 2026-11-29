@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { api, postInboxAction, unwrap, type InboxRow } from '../api/client'
+import { api, ApiError, postInboxAction, unwrap, type InboxAction, type InboxRow } from '../api/client'
 import CandidateDetail, { type Run } from '../components/CandidateDetail'
 import Dialog from '../components/Dialog'
 import { ConfidenceBar, Thumb, VariantChips } from '../components/InboxBits'
@@ -70,10 +70,26 @@ async function fetchAll(query: ListQuery): Promise<InboxRow[]> {
   }
 }
 
+const NOT_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset'])
+
+/** True when keys go into a text field (a focused checkbox or radio still gets the shortcuts). */
 function typingIn(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
   if (!el) return false
-  return el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)
+  if (el.tagName === 'INPUT') return !NOT_TEXT_INPUTS.has((el as HTMLInputElement).type)
+  return el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
+}
+
+function listErrorText(err: unknown): string {
+  if (err instanceof ApiError && (err.status === 401 || err.status === 403)) return err.message
+  if (err instanceof ApiError) return `Could not load the inbox: ${err.message}`
+  return 'Could not load the inbox. Is the Haversack server running?'
+}
+
+function thresholdValue(text: string): number | null {
+  if (text.trim() === '') return null
+  const t = Number(text)
+  return Number.isFinite(t) && t >= 0 && t <= 100 ? t : null
 }
 
 type Pending =
@@ -130,6 +146,8 @@ export default function Inbox() {
   const [busy, setBusy] = useState(false)
   const anchor = useRef<number | null>(null)
   const lastIndex = useRef(0)
+  const selectedRef = useRef(selected)
+  const queryRef = useRef<ListQuery | null>(null)
 
   const roots = useQuery({ queryKey: ['roots'], queryFn: () => unwrap(api.GET('/api/roots')) })
   const addFiles = useQuery({ queryKey: ['inbox', 'add-files'], queryFn: () => unwrap(api.GET('/api/inbox/add-files')) })
@@ -150,6 +168,27 @@ export default function Inbox() {
     setSelected(new Map())
   }
 
+  useLayoutEffect(() => {
+    selectedRef.current = selected
+    queryRef.current = query
+  })
+
+  // The selection, pruned to rows the current filter still lists (a write or undo, here or by the
+  // worker, can take rows out). Bulk actions post only these ids.
+  const pruneSelection = useCallback(async (): Promise<Map<number, InboxRow>> => {
+    const current = selectedRef.current
+    if (current.size === 0 || !queryRef.current) return current
+    const live = new Map((await fetchAll(queryRef.current)).map((r) => [r.id, r]))
+    const next = new Map<number, InboxRow>()
+    for (const id of current.keys()) {
+      const row = live.get(id)
+      if (row) next.set(id, row)
+    }
+    selectedRef.current = next
+    setSelected(next)
+    return next
+  }, [setSelected])
+
   // Keep a focused row: the same one if still listed, else the one now at its old position.
   useEffect(() => {
     if (!list.data) return
@@ -169,6 +208,8 @@ export default function Inbox() {
       try {
         const result = await fn()
         setToast({ text: typeof done === 'function' ? done(result) : done })
+        await queryClient.invalidateQueries({ queryKey: ['inbox'] })
+        await pruneSelection().catch(() => setSelected(new Map()))
         return true
       } catch (err) {
         setToast({ text: err instanceof Error ? err.message : String(err), error: true })
@@ -178,12 +219,28 @@ export default function Inbox() {
         void queryClient.invalidateQueries({ queryKey: ['inbox'] })
       }
     },
-    [queryClient],
+    [queryClient, pruneSelection, setBusy, setToast, setSelected],
   )
 
-  const selectedIds = () => [...selected.keys()].sort((a, b) => a - b)
-  const bulk = async (body: Parameters<typeof postInboxAction>[0], done: string) => {
-    const ok = await run(() => postInboxAction(body), done)
+  /** Post a bulk action for the selected rows the list still holds; `make` may refuse with a message. */
+  const bulk = async (make: (ids: number[]) => InboxAction | string, done: (n: number) => string) => {
+    let ids: number[]
+    try {
+      ids = [...(await pruneSelection()).keys()].sort((a, b) => a - b)
+    } catch (err) {
+      setToast({ text: err instanceof Error ? err.message : String(err), error: true })
+      return false
+    }
+    if (ids.length === 0) {
+      setToast({ text: 'None of the selected rows are in this list any more.', error: true })
+      return false
+    }
+    const body = make(ids)
+    if (typeof body === 'string') {
+      setToast({ text: body, error: true })
+      return false
+    }
+    const ok = await run(() => postInboxAction(body), done(ids.length))
     if (ok) setSelected(new Map())
     return ok
   }
@@ -225,12 +282,10 @@ export default function Inbox() {
     }
   }
 
+  const thresholdPct = thresholdValue(threshold)
   const startAcceptAll = async () => {
-    const t = Number(threshold)
-    if (!Number.isFinite(t) || t < 0 || t > 100) {
-      setToast({ text: 'Enter a confidence between 0 and 100.', error: true })
-      return
-    }
+    const t = thresholdPct
+    if (t === null) return
     try {
       const min = Math.max(t / 100, query.min_conf ?? 0)
       const all = await fetchAll({ ...query, status: 'candidate', min_conf: min })
@@ -399,7 +454,7 @@ export default function Inbox() {
           type="button"
           className={styles.primary}
           disabled={!n || busy || !isCandidates}
-          onClick={() => bulk({ action: 'accept', ids: selectedIds() }, `Accepted ${plural(n, 'candidate')}.`)}
+          onClick={() => bulk((ids) => ({ action: 'accept', ids }), (k) => `Accepted ${plural(k, 'candidate')}.`)}
         >
           Accept
         </button>
@@ -415,7 +470,7 @@ export default function Inbox() {
         <button
           type="button"
           disabled={!n || busy || !isCandidates}
-          onClick={() => bulk({ action: 'ignore', ids: selectedIds() }, `Ignored ${plural(n, 'candidate')}.`)}
+          onClick={() => bulk((ids) => ({ action: 'ignore', ids }), (k) => `Ignored ${plural(k, 'candidate')}.`)}
         >
           Ignore
         </button>
@@ -429,18 +484,28 @@ export default function Inbox() {
             min="0"
             max="100"
             aria-label="Accept-all threshold (%)"
+            aria-invalid={thresholdPct === null}
+            title="A confidence between 0 and 100"
             value={threshold}
             onChange={(e) => setThreshold(e.target.value)}
           />
-          <button type="button" disabled={busy || !isCandidates} onClick={() => void startAcceptAll()}>
-            Accept all ≥ {threshold || '?'}%…
+          <button
+            type="button"
+            disabled={busy || !isCandidates || thresholdPct === null}
+            onClick={() => void startAcceptAll()}
+          >
+            Accept all ≥ {thresholdPct ?? '?'}%…
           </button>
         </span>
       </section>
 
       <div className={styles.layout}>
         <div className={styles.listCol}>
-          {list.isError && <div className={tableStyles.empty}>Could not load the inbox. Is the Haversack server running?</div>}
+          {list.isError && (
+            <div className={tableStyles.empty} role="alert">
+              {listErrorText(list.error)}
+            </div>
+          )}
           {list.isPending && <div className={tableStyles.empty}>Loading…</div>}
           {list.data && total === 0 && (
             <div className={tableStyles.empty}>
@@ -534,7 +599,7 @@ export default function Inbox() {
 
         <section className={styles.detailCol} aria-label="Candidate details">
           {focusedId !== null ? (
-            <CandidateDetail modelId={focusedId} run={run} />
+            <CandidateDetail modelId={focusedId} run={run} busy={busy} />
           ) : (
             <p className="muted">Select a row to see why Haversack grouped it this way.</p>
           )}
@@ -548,7 +613,11 @@ export default function Inbox() {
           busy={busy}
           onCancel={closeDialog}
           onConfirm={async () => {
-            if (await bulk({ action: 'accept', ids: pending.ids }, `Accepted ${plural(pending.ids.length, 'candidate')}.`)) closeDialog()
+            const ok = await run(
+              () => postInboxAction({ action: 'accept', ids: pending.ids }),
+              `Accepted ${plural(pending.ids.length, 'candidate')}.`,
+            )
+            if (ok) closeDialog()
           }}
         >
           <p>
@@ -567,8 +636,8 @@ export default function Inbox() {
           onCancel={closeDialog}
           onConfirm={async (value) => {
             const ok = await bulk(
-              { action: 'set_field', ids: selectedIds(), field: 'creator', value: value || null },
-              `Creator set on ${plural(n, 'model')}.`,
+              (ids) => ({ action: 'set_field', ids, field: 'creator', value: value || null }),
+              (k) => `Creator set on ${plural(k, 'model')}.`,
             )
             if (ok) closeDialog()
           }}
@@ -584,8 +653,8 @@ export default function Inbox() {
           onCancel={closeDialog}
           onConfirm={async (value) => {
             const ok = await bulk(
-              { action: 'set_field', ids: selectedIds(), field: 'print_type', value: value || null },
-              `Print type set on ${plural(n, 'model')}.`,
+              (ids) => ({ action: 'set_field', ids, field: 'print_type', value: value || null }),
+              (k) => `Print type set on ${plural(k, 'model')}.`,
             )
             if (ok) closeDialog()
           }}
@@ -593,13 +662,19 @@ export default function Inbox() {
       )}
       {pending?.kind === 'merge' && (
         <MergeDialog
-          rows={selectedIds().map((id) => selected.get(id) as InboxRow)}
+          rows={[...selected.values()].sort((a, b) => a.id - b.id)}
           busy={busy}
           onCancel={closeDialog}
           onConfirm={async (into) => {
+            const keep = selected.get(into)?.name ?? `#${into}`
             const ok = await bulk(
-              { action: 'merge', ids: selectedIds().filter((id) => id !== into), into_id: into },
-              `Merged ${plural(n - 1, 'candidate')} into ${selected.get(into)?.name ?? `#${into}`}.`,
+              (ids) =>
+                !ids.includes(into)
+                  ? `${keep} is no longer in this list.`
+                  : ids.length < 2
+                    ? 'Nothing left to merge into it.'
+                    : { action: 'merge', ids: ids.filter((id) => id !== into), into_id: into },
+              (k) => `Merged ${plural(k - 1, 'candidate')} into ${keep}.`,
             )
             if (ok) {
               setFocusedId(into)

@@ -66,7 +66,7 @@ function useDebounced<T>(value: T, ms = 300): T {
   return v
 }
 
-export default function CandidateDetail({ modelId, run }: { modelId: number; run: Run }) {
+export default function CandidateDetail({ modelId, run, busy }: { modelId: number; run: Run; busy: boolean }) {
   const q = useQuery({
     queryKey: ['inbox', 'detail', modelId],
     queryFn: () => unwrap(api.GET('/api/inbox/{model_id}', { params: { path: { model_id: modelId } } })),
@@ -74,10 +74,10 @@ export default function CandidateDetail({ modelId, run }: { modelId: number; run
 
   if (q.isError) return <p className={styles.state}>Could not load this candidate.</p>
   if (!q.data) return <p className={styles.state}>Loading…</p>
-  return <Detail key={modelId} d={q.data} run={run} />
+  return <Detail key={modelId} d={q.data} run={run} busy={busy} />
 }
 
-function Detail({ d, run }: { d: InboxDetail; run: Run }) {
+function Detail({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
   const pending = d.suggestions.filter((s) => s.status === 'pending')
   const byField = new Map(pending.map((s) => [s.field, s]))
   const thumb = d.thumbnail_file_id ?? (typeof byField.get('thumbnail')?.value === 'number' ? (byField.get('thumbnail')!.value as number) : null)
@@ -104,11 +104,16 @@ function Detail({ d, run }: { d: InboxDetail; run: Run }) {
               <button
                 type="button"
                 className={styles.primary}
+                disabled={busy}
                 onClick={() => run(() => postInboxAction({ action: 'accept', ids: [d.id] }), `Accepted ${d.name}.`)}
               >
                 Accept candidate
               </button>
-              <button type="button" onClick={() => run(() => postInboxAction({ action: 'ignore', ids: [d.id] }), `Ignored ${d.name}.`)}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => run(() => postInboxAction({ action: 'ignore', ids: [d.id] }), `Ignored ${d.name}.`)}
+              >
                 Ignore candidate
               </button>
             </div>
@@ -119,10 +124,11 @@ function Detail({ d, run }: { d: InboxDetail; run: Run }) {
       {addFiles && d.status === 'accepted' && (
         <div className={styles.banner}>
           <span>
-            Add {(addFiles.value as { file_ids?: number[] })?.file_ids?.length ?? 0} files to accepted model {d.name}
+            {`Add ${plural((addFiles.value as { file_ids?: number[] } | null)?.file_ids?.length ?? 0, 'file')} to accepted model ${d.name}`}
           </span>
           <button
             type="button"
+            disabled={busy}
             onClick={() =>
               run(() => postInboxAction({ action: 'accept_add_files', ids: [], suggestion_id: addFiles.id }), 'Files added.')
             }
@@ -135,7 +141,7 @@ function Detail({ d, run }: { d: InboxDetail; run: Run }) {
       <section aria-label="Fields" className={styles.section}>
         <h3>Fields</h3>
         {EDITABLE.map((f) => (
-          <FieldRow key={f} d={d} field={f} suggestion={byField.get(f)} run={run} />
+          <FieldRow key={f} d={d} field={f} suggestion={byField.get(f)} run={run} busy={busy} />
         ))}
         {others.map((s) => (
           <div key={s.id} className={styles.field}>
@@ -152,7 +158,7 @@ function Detail({ d, run }: { d: InboxDetail; run: Run }) {
 
       <Segments segments={d.segments} run={run} />
 
-      <FileTree d={d} run={run} />
+      <FileTree d={d} run={run} busy={busy} />
     </div>
   )
 }
@@ -167,7 +173,19 @@ function Why({ s }: { s: Suggestion }) {
   )
 }
 
-function FieldRow({ d, field, suggestion, run }: { d: InboxDetail; field: Editable; suggestion?: Suggestion; run: Run }) {
+function FieldRow({
+  d,
+  field,
+  suggestion,
+  run,
+  busy,
+}: {
+  d: InboxDetail
+  field: Editable
+  suggestion?: Suggestion
+  run: Run
+  busy: boolean
+}) {
   const value = current(d, field)
   const pinned = d.pinned_fields.includes(field)
   const [editing, setEditing] = useState(false)
@@ -207,6 +225,7 @@ function FieldRow({ d, field, suggestion, run }: { d: InboxDetail; field: Editab
           initial={field === 'release' ? ((value as { title?: string } | null)?.title ?? sugText) : shown || sugText}
           onClose={() => setEditing(false)}
           run={run}
+          busy={busy}
         />
       )}
     </div>
@@ -223,12 +242,14 @@ function FieldEditor({
   initial,
   onClose,
   run,
+  busy,
 }: {
   d: InboxDetail
   field: Editable
   initial: string
   onClose: () => void
   run: Run
+  busy: boolean
 }) {
   const [text, setText] = useState(initial)
   const [alias, setAlias] = useState(false)
@@ -305,7 +326,7 @@ function FieldEditor({
         </div>
       )}
       <div className={styles.editorActions}>
-        <button type="submit" className={styles.primary}>
+        <button type="submit" className={styles.primary} disabled={busy}>
           Save
         </button>
         <button type="button" onClick={onClose}>
@@ -317,11 +338,11 @@ function FieldEditor({
 }
 
 function Segments({ segments, run }: { segments: Segment[]; run: Run }) {
-  const [menu, setMenu] = useState<string | null>(null)
+  const [menu, setMenu] = useState<number | null>(null)
   const [learn, setLearn] = useState<{ seg: Segment; kind: 'noise' | 'bucket' } | null>(null)
 
   useEffect(() => {
-    if (!menu) return
+    if (menu === null) return
     const close = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(null)
     window.addEventListener('keydown', close)
     return () => window.removeEventListener('keydown', close)
@@ -333,22 +354,22 @@ function Segments({ segments, run }: { segments: Segment[]; run: Run }) {
       <h3>Path segments</h3>
       <p className={styles.hint}>How each folder in the path was read. Click one to teach Haversack.</p>
       <div className={styles.segments}>
-        {segments.map((s) => (
-          <span key={s.raw} className={styles.segWrap}>
+        {segments.map((s, i) => (
+          <span key={i} className={styles.segWrap}>
             <button
               type="button"
               className={`${styles.segment} ${styles['seg_' + s.kind] ?? ''}`}
               aria-haspopup="menu"
-              aria-expanded={menu === s.raw}
+              aria-expanded={menu === i}
               aria-label={`Segment ${s.display} (${s.role})`}
               title={KIND_HELP[s.role] ?? s.role}
               disabled={!s.key}
-              onClick={() => setMenu(menu === s.raw ? null : s.raw)}
+              onClick={() => setMenu(menu === i ? null : i)}
             >
               {s.display}
               <span className={styles.segKind}>{s.role}</span>
             </button>
-            {menu === s.raw && (
+            {menu === i && (
               <span role="menu" className={styles.menu}>
                 {(['noise', 'bucket'] as const).map((kind) => (
                   <button
@@ -420,7 +441,7 @@ function baseName(path: string) {
   return path.split('/').pop() ?? path
 }
 
-function FileTree({ d, run }: { d: InboxDetail; run: Run }) {
+function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
   const [variants, setVariants] = useState<Set<number>>(new Set())
   const [files, setFiles] = useState<Set<number>>(new Set())
   const canSplit = d.status === 'candidate'
@@ -481,7 +502,7 @@ function FileTree({ d, run }: { d: InboxDetail; run: Run }) {
       {canSplit && (
         <button
           type="button"
-          disabled={chosen === 0}
+          disabled={chosen === 0 || busy}
           onClick={async () => {
             const ok = await run(
               () =>

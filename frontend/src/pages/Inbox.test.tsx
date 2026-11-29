@@ -96,6 +96,10 @@ interface Call {
 
 let calls: Call[] = []
 let addFiles: unknown[] = []
+let gone = new Set<number>() // rows an accept, ignore or merge took out of the candidate list
+let detailOverride: unknown = null
+let listStatus = 200
+let actionGate: Promise<void> | null = null
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -103,6 +107,10 @@ function json(body: unknown, status = 200) {
 
 function mockApi(role: 'owner' | 'viewer' = 'owner') {
   calls = []
+  gone = new Set()
+  detailOverride = null
+  listStatus = 200
+  actionGate = null
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: Request | string) => {
@@ -117,12 +125,18 @@ function mockApi(role: 'owner' | 'viewer' = 'owner') {
       if (p === '/api/inbox/learn/preview') return json({ affected: 3 })
       if (p === '/api/inbox/learn') return json({ batch_id: 9, rule_id: 77, affected: 3 })
       if (p === '/api/inbox/undo') return json({ batch_id: 5 })
-      if (p === '/api/inbox/actions') return json({ batch_id: 4, model_id: null })
-      if (p === '/api/inbox/1') return json(detail)
+      if (p === '/api/inbox/actions') {
+        const body = calls[calls.length - 1].body as { action: string; ids: number[] }
+        if (actionGate) await actionGate
+        if (['accept', 'ignore', 'merge'].includes(body.action)) body.ids.forEach((id) => gone.add(id))
+        return json({ batch_id: 4, model_id: null })
+      }
+      if (p === '/api/inbox/1') return json(detailOverride ?? detail)
       if (p.startsWith('/api/inbox/')) return json({ ...detail, id: Number(p.split('/').pop()), suggestions: [] })
       if (p === '/api/inbox') {
+        if (listStatus !== 200) return json({ detail: 'owner only' }, listStatus)
         const min = Number(url.searchParams.get('min_conf') ?? '0')
-        const items = ROWS.filter((r) => r.confidence >= min)
+        const items = ROWS.filter((r) => r.confidence >= min && !gone.has(r.id))
         return json({ total: items.length, page: 1, page_size: 100, items })
       }
       return new Response('not found', { status: 404 })
@@ -140,6 +154,7 @@ function wrap(ui: React.ReactNode, path = '/inbox') {
 }
 
 const posts = (path: string) => calls.filter((c) => c.method === 'POST' && c.path === path)
+const actionBodies = () => posts('/api/inbox/actions').map((c) => c.body)
 
 describe('Inbox page', () => {
   beforeEach(() => {
@@ -255,6 +270,187 @@ describe('Inbox page', () => {
     await userEvent.click(within(banner.closest('li') as HTMLElement).getByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
     expect(posts('/api/inbox/actions')[0].body).toEqual({ action: 'accept_add_files', ids: [], suggestion_id: 31 })
+  })
+})
+
+describe('Inbox page: selection, shortcuts and dialogs', () => {
+  beforeEach(() => {
+    addFiles = []
+    mockApi()
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('drops a row accepted with a from the selection, so bulk Accept posts only the rest', async () => {
+    wrap(<Inbox />)
+    await screen.findByRole('row', { name: /Behir/ })
+    await userEvent.keyboard('x') // Behir
+    await userEvent.keyboard('j')
+    await userEvent.keyboard('x') // Ogre
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+    await userEvent.keyboard('k')
+    await userEvent.keyboard('a') // accept Behir alone
+    await waitFor(() => expect(actionBodies()).toEqual([{ action: 'accept', ids: [1] }]))
+    expect(await screen.findByText('1 selected')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(2))
+    expect(actionBodies()[1]).toEqual({ action: 'accept', ids: [2] })
+  })
+
+  it('never posts selected ids the list no longer holds', async () => {
+    wrap(<Inbox />)
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select Behir' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select Goblin' }))
+    gone.add(3) // e.g. the worker or another tab took Goblin out
+    await userEvent.click(screen.getByRole('button', { name: 'Ignore' }))
+    await waitFor(() => expect(actionBodies()).toEqual([{ action: 'ignore', ids: [1] }]))
+  })
+
+  it('keeps shortcuts working while a row checkbox has focus', async () => {
+    wrap(<Inbox />)
+    const box = await screen.findByRole('checkbox', { name: 'Select Behir' })
+    await userEvent.click(box)
+    expect(box).toHaveFocus()
+    await userEvent.keyboard('j')
+    await userEvent.keyboard('x')
+    expect(screen.getByRole('checkbox', { name: 'Select Ogre' })).toBeChecked()
+  })
+
+  it('disables accept-all for an empty or out-of-range threshold', async () => {
+    wrap(<Inbox />)
+    await screen.findByRole('row', { name: /Behir/ })
+    const input = screen.getByLabelText('Accept-all threshold (%)')
+    await userEvent.clear(input)
+    expect(screen.getByRole('button', { name: /Accept all ≥/ })).toBeDisabled()
+    await userEvent.type(input, '150')
+    expect(screen.getByRole('button', { name: /Accept all ≥/ })).toBeDisabled()
+    await userEvent.clear(input)
+    await userEvent.type(input, '90')
+    expect(screen.getByRole('button', { name: /Accept all ≥ 90%/ })).toBeEnabled()
+  })
+
+  it('posts bulk Set creator and Set print type for the selection, and keeps Tab inside the dialog', async () => {
+    wrap(<Inbox />)
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select Behir' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select Ogre' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Set creator…' }))
+    const dialog = await screen.findByRole('dialog')
+    const input = within(dialog).getByRole('textbox', { name: 'Creator' })
+    expect(input).toHaveFocus()
+    await userEvent.tab()
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.tab()
+    expect(within(dialog).getByRole('button', { name: 'Set creator' })).toHaveFocus()
+    await userEvent.tab()
+    expect(input).toHaveFocus()
+    await userEvent.tab({ shift: true })
+    expect(within(dialog).getByRole('button', { name: 'Set creator' })).toHaveFocus()
+    await userEvent.type(input, 'Grimforge Studio')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Set creator' }))
+    await waitFor(() =>
+      expect(actionBodies()).toEqual([{ action: 'set_field', ids: [1, 2], field: 'creator', value: 'Grimforge Studio' }]),
+    )
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select Goblin' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Set print type…' }))
+    const pt = await screen.findByRole('dialog')
+    await userEvent.selectOptions(within(pt).getByRole('combobox', { name: 'Print type' }), 'fdm')
+    await userEvent.click(within(pt).getByRole('button', { name: 'Set print type' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(2))
+    expect(actionBodies()[1]).toEqual({ action: 'set_field', ids: [3], field: 'print_type', value: 'fdm' })
+  })
+
+  it('merges the others into the model chosen to keep', async () => {
+    wrap(<Inbox />)
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select Behir' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select Ogre' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select Goblin' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Merge…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Ogre/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Merge' }))
+    await waitFor(() => expect(actionBodies()).toEqual([{ action: 'merge', ids: [1, 3], into_id: 2 }]))
+  })
+
+  it('sets a creator with an alias: preview, then learn alias, then set_field', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await userEvent.click(await within(panel).findByRole('button', { name: 'Edit Creator' }))
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Creator' }), 'Grimforge Studio')
+    await userEvent.click(within(panel).getByRole('checkbox', { name: /Also add alias Grimforge/ }))
+    expect(await within(panel).findByText('(affects 3 pending)')).toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(1))
+    const order = calls
+      .filter((c) => c.path.startsWith('/api/inbox/learn') || c.path === '/api/inbox/actions')
+      .map((c) => `${c.method} ${c.path}`)
+    // (after the write, an invalidation may refetch the open preview; only the order up to set_field matters)
+    expect(order.slice(0, order.indexOf('POST /api/inbox/actions') + 1)).toEqual(['GET /api/inbox/learn/preview', 'POST /api/inbox/learn', 'POST /api/inbox/actions'])
+    const preview = calls.find((c) => c.path === '/api/inbox/learn/preview')
+    expect([preview?.query.get('type'), preview?.query.get('segment_key'), preview?.query.get('creator')]).toEqual([
+      'alias',
+      'grimforge',
+      'Grimforge Studio',
+    ])
+    expect(posts('/api/inbox/learn')[0].body).toEqual({ type: 'alias', segment_key: 'grimforge', creator: 'Grimforge Studio' })
+    expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1], field: 'creator', value: 'Grimforge Studio' })
+  })
+
+  it('disables the detail panel buttons until an action settles', async () => {
+    let release = () => {}
+    actionGate = new Promise((r) => (release = r))
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    const accept = await within(panel).findByRole('button', { name: 'Accept candidate' })
+    await userEvent.click(accept)
+    await waitFor(() => expect(accept).toBeDisabled())
+    expect(within(panel).getByRole('button', { name: 'Ignore candidate' })).toBeDisabled()
+    await userEvent.click(accept)
+    release()
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Accepted Behir.'))
+    expect(posts('/api/inbox/actions')).toHaveLength(1)
+  })
+
+  it('opens one segment menu even when two segments share a name', async () => {
+    detailOverride = {
+      ...detail,
+      segments: [
+        { raw: 'Behir', display: 'Behir', key: 'behir', kind: 'name', role: 'name', rule_ids: [] },
+        { raw: 'Behir', display: 'Behir', key: 'behir', kind: 'name', role: 'name', rule_ids: [] },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    const chips = await within(panel).findAllByRole('button', { name: /Segment Behir/ })
+    expect(chips).toHaveLength(2)
+    await userEvent.click(chips[0])
+    expect(screen.getAllByRole('menu')).toHaveLength(1)
+  })
+
+  it('names the add-files count in the detail banner with the right plural', async () => {
+    detailOverride = {
+      ...detail,
+      status: 'accepted',
+      suggestions: [
+        {
+          id: 8,
+          field: 'add_files',
+          value: { file_ids: [5], variants: [] },
+          confidence: 0.8,
+          rule_id: 1,
+          explanation: 'same model name',
+          status: 'pending',
+        },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    expect(await within(panel).findByText('Add 1 file to accepted model Behir')).toBeInTheDocument()
+  })
+
+  it('says why the list failed for a 403', async () => {
+    listStatus = 403
+    wrap(<Inbox />)
+    expect(await screen.findByText('Not allowed: the inbox is for the owner only.')).toBeInTheDocument()
   })
 })
 
