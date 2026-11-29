@@ -342,3 +342,249 @@ def test_stats_accept_and_fix_rates(env):
     actions.undo_last(env.session)  # the ignore
     env.session.commit()
     assert inbox_stats(env.session).ignored == 0
+
+
+# --- review fixes: isolation, alias precedence, merge routing, edge cases -------------------------
+
+
+def _second_session(env):
+    from haversack.db.engine import session_factory
+
+    return session_factory(env.engine)()
+
+
+def test_action_sees_other_sessions_committed_state(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index().group()
+    model = _model(env, "Behir")
+    other = _second_session(env)
+    try:
+        cached = other.get(Model, model.id)  # held, so `other` keeps it in its identity map
+        assert cached.status == "candidate"
+        actions.accept(env.session, [model.id])
+        env.session.commit()
+        with pytest.raises(ActionError):  # must validate against the committed state, not its cache
+            actions.ignore(other, [model.id])
+        other.rollback()
+    finally:
+        other.close()
+    env.session.expire_all()
+    assert env.session.get(Model, model.id).status == "accepted"
+
+
+def test_action_holds_write_lock_from_validation_to_commit(env, monkeypatch):
+    from conftest import try_concurrent_write
+
+    env.add({"Behir/Behir_Body.stl": 100}).index().group()
+    model = _model(env, "Behir")
+    seen = []
+    real = actions.dump_models
+
+    def spy(*args, **kwargs):
+        seen.append(try_concurrent_write(env.cfg.db_path))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(actions, "dump_models", spy)
+    actions.ignore(env.session, [model.id])
+    env.session.commit()
+    assert seen and all(e is not None and "locked" in e for e in seen)
+
+
+def test_undo_holds_write_lock(env, monkeypatch):
+    from conftest import try_concurrent_write
+
+    env.add({"Behir/Behir_Body.stl": 100}).index().group()
+    actions.ignore(env.session, [_model(env, "Behir").id])
+    env.session.commit()
+    seen = []
+    real = actions._restore
+
+    def spy(*args, **kwargs):
+        seen.append(try_concurrent_write(env.cfg.db_path))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(actions, "_restore", spy)
+    actions.undo_last(env.session)
+    env.session.commit()
+    assert seen and "locked" in (seen[0] or "")
+
+
+def test_learn_noise_path(env):
+    alpha, beta, gamma = _release_layout(env)
+    result = actions.learn_segment(env.session, "Loot", "noise")
+    env.session.commit()
+    assert env.session.get(Rule, result.rule_id).payload["role"] == "noise"
+    assert result.affected == 3
+    assert {m.name for m in (alpha, beta, gamma)} == {"Behir", "Ogre", "Goblin"}
+
+
+def test_learn_twice_reuses_rule(env):
+    _release_layout(env)
+    first = actions.learn_segment(env.session, "Loot", "bucket")
+    env.session.commit()
+    rules = env.session.scalar(select(func.count()).select_from(Rule))
+    again = actions.learn_segment(env.session, "loot", "bucket")
+    env.session.commit()
+    assert again.rule_id == first.rule_id and again.affected == 0
+    assert env.session.scalar(select(func.count()).select_from(Rule)) == rules
+    a1 = actions.learn_alias(env.session, "Alpha", "Alpha Studio")
+    a2 = actions.learn_alias(env.session, "Alpha", "Alpha Studio")
+    env.session.commit()
+    assert a1.rule_id == a2.rule_id
+    assert env.session.scalar(select(func.count()).select_from(CreatorAlias)) == 1
+
+
+def test_learn_alias_overrides_seed_alias(env):
+    env.session.add(Rule(kind="creator_alias", origin="seed", payload={
+        "name": "seed-grimforge", "pattern": "Grimforge", "pattern_type": "exact", "creator": "Old Grimforge"}))
+    env.session.commit()
+    env.add({"Grimforge/Behir/Behir.stl": 100, "Grimforge/Ogre/Ogre.stl": 110}).index().group()
+    behir, ogre = _model(env, "Behir"), _model(env, "Ogre")
+    assert _pending(env, behir)["creator"].value == "Old Grimforge"
+    result = actions.learn_alias(env.session, "Grimforge", "Grimforge Studio")
+    env.session.commit()
+    assert result.affected == 2
+    assert _pending(env, behir)["creator"].value == "Grimforge Studio"
+    assert _pending(env, ogre)["creator"].rule_id == result.rule_id
+    # a newer correction beats an older one
+    actions.learn_alias(env.session, "Grimforge", "Grimforge Again")
+    env.session.commit()
+    assert _pending(env, behir)["creator"].value == "Grimforge Again"
+
+
+def test_learn_change_only_in_a_suggestion_counts(env):
+    env.add({"Grimforge/2021-01 - Loot/Behir/Behir.stl": 100}).index().group()
+    behir = _model(env, "Behir")
+    actions.set_field(env.session, [behir.id], "creator", "Grimforge Studio")
+    env.session.commit()
+    row = (behir.name, behir.confidence, behir.scope_key)
+    assert "release" not in _pending(env, behir)
+    assert actions.preview_rule(env.session, "alias", {"segment_key": "Grimforge", "creator": "Grimforge Studio"}) == 1
+    result = actions.learn_alias(env.session, "Grimforge", "Grimforge Studio")
+    env.session.commit()
+    assert result.affected == 1
+    assert (behir.name, behir.confidence, behir.scope_key) == row
+    assert _pending(env, behir)["release"].value == {"title": "Loot", "date": "2021-01"}
+
+
+def test_learn_reruns_only_candidates_with_the_segment(env, monkeypatch):
+    env.add({"Loot/Behir/Behir.stl": 100, "Other/Ogre/Ogre.stl": 110}).index().group()
+    behir = _model(env, "Behir")
+    calls = []
+    real = actions.suggest_for
+    monkeypatch.setattr(actions, "suggest_for", lambda s, m, r: calls.append(m.id) or real(s, m, r))
+    actions.learn_segment(env.session, "Loot", "noise")
+    env.session.commit()
+    assert calls == [behir.id]
+
+
+def test_preview_is_read_only(env, monkeypatch):
+    env.add({"Grimforge/Behir/Behir.stl": 100}).index().group()
+    from sqlalchemy import event
+
+    monkeypatch.setattr(actions, "_begin", lambda s: pytest.fail("preview took the write lock"), raising=False)
+    writes = []
+
+    def spy(conn, cursor, statement, *args):
+        if statement.lstrip().split()[0].upper() in ("INSERT", "UPDATE", "DELETE", "BEGIN", "SAVEPOINT"):
+            writes.append(statement)
+
+    event.listen(env.engine, "before_cursor_execute", spy)
+    try:
+        assert actions.preview_rule(env.session, "alias", {"segment_key": "Grimforge", "creator": "G"}) == 1
+    finally:
+        event.remove(env.engine, "before_cursor_execute", spy)
+    assert writes == []
+    assert not env.session.new and not env.session.dirty
+
+
+def test_accept_skips_pending_suggestion_of_pinned_field(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index().group()
+    model = _model(env, "Behir")
+    actions.set_field(env.session, [model.id], "name", "Owner Name")
+    env.session.add(Suggestion(model_id=model.id, field="name", value="Rule Name", confidence=0.8, status="pending"))
+    env.session.commit()
+    actions.accept(env.session, [model.id])
+    env.session.commit()
+    assert model.name == "Owner Name"
+    stray = env.session.scalars(select(Suggestion).where(Suggestion.explanation.is_(None),
+                                                         Suggestion.field == "name")).one()
+    assert stray.status == "pending"
+
+
+def test_merge_into_accepted_target(env):
+    env.add({"Behir/Supported/Behir_Body_Supported.stl": 100, "Behir Extras/Behir_Head.stl": 120}).index().group()
+    target, source = _model(env, "Behir"), _model(env, "Behir Extras")
+    actions.accept(env.session, [target.id])
+    env.session.commit()
+    actions.merge(env.session, [source.id], target.id)
+    env.session.commit()
+    assert target.status == "accepted" and len(env.vfiles(target)) == 2
+    assert _pending(env, target) == {}
+    assert source.status == "ignored"
+
+
+def test_group_routes_merged_source_files_to_candidate_target(env):
+    env.add({"Behir/Behir_Body.stl": 100, "Behir Extras/Behir_Head.stl": 120}).index().group()
+    target, source = _model(env, "Behir"), _model(env, "Behir Extras")
+    actions.merge(env.session, [source.id], target.id)
+    env.session.commit()
+    env.add({"Behir Extras/Behir_Tail.stl": 130}).index()
+    stats = env.group()
+    assert stats.candidates_new == 0
+    assert len(env.vfiles(target)) == 3 and env.vfiles(source) == []
+
+
+def test_group_routes_merged_source_files_to_accepted_target(env):
+    env.add({"Behir/Behir_Body.stl": 100, "Behir Extras/Behir_Head.stl": 120}).index().group()
+    target, source = _model(env, "Behir"), _model(env, "Behir Extras")
+    actions.merge(env.session, [source.id], target.id)
+    actions.accept(env.session, [target.id])
+    env.session.commit()
+    env.add({"Behir Extras/Behir_Tail.stl": 130, "Behir/Behir_Wing.stl": 140}).index()
+    stats = env.group()
+    assert stats.candidates_new == 0
+    add = env.suggestion(target, "add_files")
+    assert len(add.value["file_ids"]) == 2  # both keys' new files in one suggestion
+    assert len(env.vfiles(target)) == 2
+
+
+def test_split_refuses_moving_nothing(env):
+    env.add({"Ogre/Ogre_Body.stl": 100, "Ogre/Ogre_Head.stl": 110}).index().group()
+    model = _model(env, "Ogre")
+    empty = Variant(model_id=model.id, support="presupported", scale_mm=None, edition=None)
+    env.session.add(empty)
+    env.session.commit()
+    with pytest.raises(ActionError) as exc:
+        actions.split(env.session, model.id, variant_ids=[empty.id])
+    assert exc.value.status == 422
+    env.session.rollback()
+
+
+def test_split_keeps_edition_as_is(env):
+    env.add({"Ogre/Ogre_Body.stl": 100, "Ogre/Ogre_Head.stl": 110}).index().group()
+    model = _model(env, "Ogre")
+    (variant,) = env.variants(model)
+    variant.edition = None
+    env.session.commit()
+    head = next(vf for vf in env.vfiles(model) if "Head" in _path(env, vf))
+    _, new_id = actions.split(env.session, model.id, file_ids=[head.file_id])
+    env.session.commit()
+    (new_variant,) = env.variants(env.session.get(Model, new_id))
+    assert new_variant.edition is None
+
+
+def test_stats_with_split_and_add_files(env):
+    env.add({"Ogre/Ogre_Body.stl": 100, "Ogre/Ogre_Head.stl": 110, "Imp/Imp.stl": 90}).index().group()
+    ogre, imp = _model(env, "Ogre"), _model(env, "Imp")
+    head = next(vf for vf in env.vfiles(ogre) if "Head" in _path(env, vf))
+    _, new_id = actions.split(env.session, ogre.id, file_ids=[head.file_id])
+    actions.accept(env.session, [ogre.id, new_id, imp.id])
+    env.session.commit()
+    env.add({"Imp/Imp_Tail.stl": 95}).index().group()
+    actions.accept_add_files(env.session, env.suggestion(imp, "add_files").id)
+    env.session.commit()
+    s = inbox_stats(env.session)
+    assert (s.candidates, s.split, s.accepted_as_is, s.accepted_fixed) == (3, 1, 1, 2)
+    assert s.fixed_by_field == {"split": 2}
+    assert s.files_in_accepted == 4
+    assert s.accept_rate == pytest.approx(1 / 3, abs=1e-4)

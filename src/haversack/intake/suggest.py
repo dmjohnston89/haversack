@@ -298,14 +298,24 @@ def model_confidence(model: Model, drafts: list[Draft]) -> float | None:
     return round(min(name, creator) if creator is not None else name * NO_CREATOR_FACTOR, 4)
 
 
-def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggestion]:
-    """(Re)write the pending suggestions of a candidate model; returns its pending suggestions.
+@dataclass
+class SuggestPlan:
+    """What `suggest_for` would write for a candidate, computed without writing anything."""
 
-    A pending suggestion identical to a fresh one is kept; others for unpinned fields are
-    superseded. Pinned fields' suggestions are never touched. Non-candidates return [].
-    """
+    keep: list[Suggestion]
+    supersede: list[Suggestion]
+    add: list[tuple[Draft, str]]  # (draft, explanation)
+    name: str | None  # the new model name, if it changes
+    confidence: float | None
+
+    def changes(self, model: Model) -> bool:
+        return bool(self.supersede or self.add or self.name is not None or self.confidence != model.confidence)
+
+
+def plan_suggestions(session: Session, model: Model, rules: RuleSet) -> SuggestPlan | None:
+    """The pending-suggestion changes for a candidate under `rules`; None for non-candidates. Read-only."""
     if model.status != "candidate":
-        return []
+        return None
     pinned = set(model.pinned_fields or [])
     drafts = [d for d in compute(session, model, rules) if d.field not in pinned]
     labels = rule_labels(session, (d.rule_id for d in drafts))
@@ -322,7 +332,8 @@ def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggesti
         )
     }
     wanted = {f: w for f, w in wanted.items() if (f, json_key(w[0].value)) not in rejected}  # never resurrect
-    result: list[Suggestion] = []
+    keep: list[Suggestion] = []
+    supersede: list[Suggestion] = []
     kept: set[str] = set()
     for s in pending:
         if s.field in pinned:
@@ -332,20 +343,37 @@ def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggesti
             want[0].value, want[0].confidence, want[0].rule_id, want[1]
         ):
             kept.add(s.field)
-            result.append(s)
+            keep.append(s)
         else:
-            s.status = "superseded"
-    for field, (d, text) in wanted.items():
-        if field in kept:
-            continue
-        s = Suggestion(model_id=model.id, field=field, value=d.value, confidence=d.confidence,
+            supersede.append(s)
+    add = [w for field, w in wanted.items() if field not in kept]
+    name = None
+    if "name" not in pinned and "name" in wanted and model.name != wanted["name"][0].value:
+        name = wanted["name"][0].value
+    confidence = model_confidence(model, [d for d, _ in wanted.values()])  # rejected ones do not count
+    return SuggestPlan(keep, supersede, add, name, confidence)
+
+
+def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggestion]:
+    """(Re)write the pending suggestions of a candidate model; returns its pending suggestions.
+
+    A pending suggestion identical to a fresh one is kept; others for unpinned fields are
+    superseded. Pinned fields' suggestions are never touched. Non-candidates return [].
+    """
+    plan = plan_suggestions(session, model, rules)
+    if plan is None:
+        return []
+    for s in plan.supersede:
+        s.status = "superseded"
+    result = list(plan.keep)
+    for d, text in plan.add:
+        s = Suggestion(model_id=model.id, field=d.field, value=d.value, confidence=d.confidence,
                        rule_id=d.rule_id, explanation=text, status="pending")
         session.add(s)
         result.append(s)
-    if "name" not in pinned and "name" in wanted and model.name != wanted["name"][0].value:
-        model.name = wanted["name"][0].value
-    confidence = model_confidence(model, [d for d, _ in wanted.values()])  # rejected ones do not count
-    if model.confidence != confidence:
-        model.confidence = confidence
+    if plan.name is not None:
+        model.name = plan.name
+    if model.confidence != plan.confidence:
+        model.confidence = plan.confidence
     session.flush()
     return result

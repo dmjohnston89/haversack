@@ -8,6 +8,7 @@ import logging
 import re
 import tomllib
 from dataclasses import dataclass
+from dataclasses import replace as with_fields  # not Path.replace: keeps the read-only check simple
 from importlib import resources
 
 from sqlalchemy import insert, select
@@ -114,10 +115,25 @@ def _token_entry(rule_id: int, payload: dict, source_key: str = "value") -> Entr
     )
 
 
-def active_rules(session: Session) -> RuleSet:
-    """Compile every enabled rule. A malformed rule is skipped with a warning, never fatal."""
-    rows = session.scalars(select(Rule).where(Rule.enabled.is_(True)).order_by(Rule.id))
-    return _build_ruleset((r.id, r.kind, r.payload or {}) for r in rows)
+# Creator alias precedence: correction > seed > builtin; within an origin the newest rule first.
+ALIAS_ORIGIN_RANK = {"correction": 0, "seed": 1, "builtin": 2}
+
+
+def active_rules(session: Session, extra: tuple[tuple[int, str, dict, str], ...] = ()) -> RuleSet:
+    """Compile every enabled rule. A malformed rule is skipped with a warning, never fatal.
+
+    `extra` adds unsaved (id, kind, payload, origin) rules, e.g. to preview a rule before saving it.
+    Aliases are ordered by precedence, so a correction overrides an older or seeded alias.
+    """
+    rows = [
+        (r.id, r.kind, r.payload or {}, r.origin)
+        for r in session.scalars(select(Rule).where(Rule.enabled.is_(True)).order_by(Rule.id))
+    ]
+    rows.extend(extra)
+    rs = _build_ruleset((i, kind, payload) for i, kind, payload, _ in rows)
+    origins = {i: origin for i, _, _, origin in rows}
+    aliases = sorted(rs.aliases, key=lambda a: (ALIAS_ORIGIN_RANK.get(origins.get(a.rule_id), 9), -a.rule_id))
+    return with_fields(rs, aliases=tuple(aliases))
 
 
 def ruleset_from_rules(rules: list[dict]) -> RuleSet:

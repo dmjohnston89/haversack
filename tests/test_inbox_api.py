@@ -1,5 +1,7 @@
 """Review-inbox API: owner round-trip, viewer 403s, cross-site writes, image content."""
 
+import os
+
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -8,6 +10,7 @@ from typer.testing import CliRunner
 
 from haversack.api.app import create_app
 from haversack.api.inbox import router as inbox_router
+from haversack.archives.paths import member_cache_path
 from haversack.cli import app as cli_app
 from haversack.db.models import File, Job, Location
 from test_auth import build, hdr
@@ -142,6 +145,53 @@ def test_image_content_missing_source_404(client, env):
     loose = env.session.scalars(select(Location).where(Location.rel_path == "Behir/Behir.png")).one()
     (env.src / "Behir" / "Behir.png").unlink()
     assert client.get(f"/api/files/{loose.file_id}/content").status_code == 404
+
+
+def _image_location(env, rel_path, member_path=None, archive_id=None, tag="x"):
+    root_id = env.session.scalars(select(Location.root_id)).first()
+    f = File(hash=f"synthetic-{tag}", size=len(PNG), ext="png", kind="image")
+    env.session.add(f)
+    env.session.flush()
+    env.session.add(Location(root_id=root_id, rel_path=rel_path, member_path=member_path,
+                             archive_location_id=archive_id, size=len(PNG), mtime_ns=0, ext="png", kind="image",
+                             file_id=f.id))
+    env.session.commit()
+    return f.id
+
+
+def _symlink(link, target):
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a file symlink here")
+
+
+def test_image_symlink_out_of_root_404(client, env, tmp_path):
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
+    _symlink(env.src / "Behir" / "link.png", outside)
+    file_id = _image_location(env, "Behir/link.png", tag="link")
+    assert client.get(f"/api/files/{file_id}/content").status_code == 404
+
+
+def test_image_symlink_out_of_cache_404(client, env, tmp_path):
+    member = env.session.scalars(select(Location).where(Location.member_path == "Imp/Imp.png")).one()
+    cached = member_cache_path(env.session, env.cfg, member)
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
+    cached.unlink()
+    _symlink(cached, outside)
+    assert client.get(f"/api/files/{member.file_id}/content").status_code == 404
+
+
+def test_image_member_confined_to_its_archive_dir(client, env):
+    member = env.session.scalars(select(Location).where(Location.member_path == "Imp/Imp.png")).one()
+    other = env.cfg.data_dir / "cache" / "archives" / "otherhash"
+    other.mkdir(parents=True)
+    (other / "x.png").write_bytes(PNG)
+    file_id = _image_location(env, member.rel_path, member_path="../otherhash/x.png",
+                              archive_id=member.archive_location_id, tag="escape")
+    assert client.get(f"/api/files/{file_id}/content").status_code == 404
 
 
 def test_viewer_403_on_every_inbox_route(tmp_path):

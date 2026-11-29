@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from haversack.api import schemas
 from haversack.api.auth import require_owner
 from haversack.api.routes import SessionDep
-from haversack.archives.paths import member_cache_path
+from haversack.archives.paths import cache_dir, member_cache_path
 from haversack.db.models import (
     Creator, File, Job, Location, Model, Release, SourceRoot, Suggestion, Variant, VariantFile,
 )
@@ -329,9 +329,13 @@ def _inside(path: Path, base: Path) -> Path | None:
 
 def _source_path(request: Request, session: Session, loc: Location) -> Path | None:
     config = request.app.state.config
-    if loc.member_path is not None:
+    if loc.member_path is not None:  # confined to its own archive's cache folder
         cached = member_cache_path(session, config, loc)
-        return _inside(cached, config.data_dir / "cache" / "archives") if cached is not None else None
+        parent = session.get(Location, loc.archive_location_id) if loc.archive_location_id else None
+        archive = session.get(File, parent.file_id) if parent is not None and parent.file_id else None
+        if cached is None or archive is None:
+            return None
+        return _inside(cached, cache_dir(config, archive.hash))
     root = session.get(SourceRoot, loc.root_id)
     if root is None or not root.enabled:
         return None

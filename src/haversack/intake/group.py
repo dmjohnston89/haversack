@@ -15,7 +15,9 @@ from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
 
 from haversack.config import Config, InboxScope
-from haversack.db.models import Location, Model, SourceRoot, Suggestion, Variant, VariantFile
+from haversack.db.models import (
+    Correction, InboxBatch, Location, Model, SourceRoot, Suggestion, Variant, VariantFile,
+)
 from haversack.intake.analyze import Analyzer, PathInfo, scope_root_part, scope_skip
 from haversack.intake.rules import active_rules
 from haversack.intake.suggest import NAME_SEGMENT, NAME_STEM, explain, rule_labels, source_ids, suggest_for
@@ -171,6 +173,28 @@ def _supersede_stale_add_files(session: Session, root_part: str, fresh: set[int]
             s.status = "superseded"
 
 
+def merge_targets(session: Session) -> dict[int, int]:
+    """Merged-away model id -> the model it was merged into, from merge Corrections not undone."""
+    rows = session.execute(
+        select(Correction.model_id, Correction.after)
+        .join(InboxBatch, InboxBatch.id == Correction.batch_id)
+        .where(Correction.action == "merge", Correction.model_id.is_not(None), InboxBatch.undone_at.is_(None))
+        .order_by(Correction.id)
+    )
+    return {mid: after["into_id"] for mid, after in rows if isinstance(after, dict) and "into_id" in after}
+
+
+def _follow_merges(session: Session, model: Model, merges: dict[int, int]) -> Model:
+    seen: set[int] = set()
+    while model.status == "ignored" and model.id in merges and model.id not in seen:
+        seen.add(model.id)
+        into = session.get(Model, merges[model.id])
+        if into is None:
+            break
+        model = into
+    return model
+
+
 def group_scope(
     session: Session, config: Config, scope: InboxScope, progress: Callable[[GroupStats], None] | None = None
 ) -> GroupStats:
@@ -232,10 +256,16 @@ def group_scope(
             existing[m.scope_key].append(m)
 
     fresh_add_files: set[int] = set()
+    add_files: dict[int, tuple[Model, list[tuple[Location, PathInfo]]]] = {}  # accepted target -> new files
+    merges: dict[int, int] | None = None
     for n, key in enumerate(keys, start=1):
         members = sorted(groups[key], key=lambda m: m[0].id)
         models = sorted(existing.get(key, []), key=lambda m: (_STATUS_ORDER.get(m.status, 9), m.id))
         target = models[0] if models else None
+        if target is not None and target.status == "ignored":
+            if merges is None:
+                merges = merge_targets(session)
+            target = _follow_merges(session, target, merges)  # a merged-away model's files go to its target
         if target is None:
             first = next((info for _, info in members if info.name_index is not None), members[0][1])
             target = Model(name=first.name_display, status="candidate", scope_key=key, pinned_fields=[])
@@ -245,7 +275,7 @@ def group_scope(
             suggest_for(session, target, rules)
             stats.candidates_new += 1
         elif target.status == "accepted":
-            _suggest_add_files(session, target, members, add_files_rule, stats)
+            add_files.setdefault(target.id, (target, []))[1].extend(members)  # one suggestion per model
             fresh_add_files.add(target.id)
         elif target.status == "candidate":
             _attach(session, target, members, stats)
@@ -256,6 +286,8 @@ def group_scope(
             session.commit()
             if progress is not None:
                 progress(stats)
+    for target, members in add_files.values():
+        _suggest_add_files(session, target, sorted(members, key=lambda m: m[0].id), add_files_rule, stats)
     _supersede_stale_add_files(session, root_part, fresh_add_files)
     session.commit()
     if progress is not None:
