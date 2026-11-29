@@ -43,9 +43,36 @@ def test_backup_keeps_seven(seeded):
     (folder / "other.db").write_bytes(b"x")
     new = backup_db(seeded)
     kept = sorted(p.name for p in folder.glob("haversack-*.db"))
-    assert len(kept) == 7
-    assert new.name in kept
+    assert kept == [f"haversack-20200101-00000{i}.db" for i in range(2, 8)] + [new.name]
     assert (folder / "other.db").exists()
+
+
+def test_backup_failure_leaves_nothing(seeded, monkeypatch):
+    real_connect = sqlite3.connect
+
+    class Failing(sqlite3.Connection):
+        def backup(self, target, *a, **kw):
+            target.execute("CREATE TABLE partial (x)")
+            raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real_connect(*a, factory=Failing, **kw))
+    with pytest.raises(sqlite3.OperationalError):
+        backup_db(seeded)
+    folder = seeded.data_dir / "backups"
+    assert list(folder.glob("haversack-*.db")) == []
+    assert list(folder.glob("*.tmp")) == []
+
+
+def test_backup_retention_ignores_directories(seeded):
+    folder = seeded.data_dir / "backups"
+    folder.mkdir()
+    (folder / "haversack-00000000-000000.db").mkdir()
+    for i in range(7):
+        (folder / f"haversack-20200101-00000{i}.db").write_bytes(b"x")
+    new = backup_db(seeded)
+    assert (folder / "haversack-00000000-000000.db").is_dir()
+    files = sorted(p.name for p in folder.glob("haversack-*.db") if p.is_file())
+    assert files == [f"haversack-20200101-00000{i}.db" for i in range(1, 7)] + [new.name]
 
 
 def test_backup_inside_data_dir(seeded):

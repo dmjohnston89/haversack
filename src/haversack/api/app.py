@@ -29,6 +29,8 @@ Mode = Literal["tunnel", "lan"]
 
 def plan_servers(config: Config, tunnel_port: int) -> list[tuple[Mode, int]]:
     """The (mode, port) pairs to serve. The tunnel port needs [access]; the LAN owner port is opt-in."""
+    if config.lan_owner_port == tunnel_port:
+        raise ValueError(f"the tunnel port and lan_owner_port must differ (both are {tunnel_port})")
     plan: list[tuple[Mode, int]] = []
     if config.access is not None:
         plan.append(("tunnel", tunnel_port))
@@ -36,8 +38,6 @@ def plan_servers(config: Config, tunnel_port: int) -> list[tuple[Mode, int]]:
         plan.append(("lan", config.lan_owner_port))
     if not plan:
         raise ValueError("nothing to serve: set [access] for the tunnel port or lan_owner_port")
-    if len({port for _, port in plan}) != len(plan):
-        raise ValueError(f"the tunnel port and lan_owner_port must differ (both are {plan[0][1]})")
     return plan
 
 
@@ -57,7 +57,10 @@ def create_app(config: Config, mode: Mode) -> FastAPI:
         finally:
             engine.dispose()
 
-    app = FastAPI(title="Haversack", version=__version__, lifespan=lifespan)
+    docs: dict[str, None] = (
+        {"docs_url": None, "redoc_url": None, "openapi_url": None} if mode == "tunnel" else {}
+    )
+    app = FastAPI(title="Haversack", version=__version__, lifespan=lifespan, **docs)
     app.state.config = config
     app.state.mode = mode
     if mode == "tunnel":
@@ -88,4 +91,8 @@ def app_factory() -> FastAPI:
 
     `haversack serve` sets HAVERSACK_MODE; with it missing or unknown this raises rather than guessing.
     """
-    return create_app(load_config(None), os.environ.get("HAVERSACK_MODE", ""))  # type: ignore[arg-type]
+    config = load_config(None)
+    mode = os.environ.get("HAVERSACK_MODE", "")
+    if mode == "lan" and config.lan_owner_port is None:
+        raise ValueError("lan mode needs lan_owner_port in the config")
+    return create_app(config, mode)  # type: ignore[arg-type]

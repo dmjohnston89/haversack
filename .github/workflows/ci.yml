@@ -66,6 +66,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: haversack:smoke
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
           cache-to: type=gha,scope=${{ env.PLATFORM_PAIR }},mode=max
       - name: Smoke test
@@ -85,6 +86,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           provenance: false
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Export digest

@@ -51,6 +51,8 @@ def test_compose_placeholders_only():
         matching = [ln for ln in lines if key in ln]
         assert matching, key
         assert all("CHANGE_ME" in ln for ln in matching), key
+    lan_port = [ln for ln in lines if "8081:8081" in ln and ln.lstrip().startswith("- ")]
+    assert lan_port and all("CHANGE_ME" in ln for ln in lan_port)
     for ln in lines:
         if "/sources/" in ln:
             assert "CHANGE_ME" in ln.split(":/sources/")[0], ln

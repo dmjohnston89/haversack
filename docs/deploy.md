@@ -25,9 +25,14 @@ published image `ghcr.io/<github-user>/haversack`.
    contents of `deploy/compose.yaml` and replace every `CHANGE_ME` value:
    the image owner, the two share host paths, the uid and gid, the team domain, the AUD tag
    and the owner emails (comma-separated). These values stay on the NAS and are never
-   committed anywhere. Leaving a `CHANGE_ME` value in place keeps the app locked: a
-   `CHANGE_ME` team domain makes every tunnel request fail with a 503, and a `CHANGE_ME`
-   owner email matches nobody. Start the project.
+   committed anywhere. Also replace `CHANGE_ME_NAS_LAN_IP` on the `8081` port line with the
+   NAS's LAN IP (for example `192.168.1.50`), so the owner port is published to your LAN
+   only and not on every network interface. Leaving a `CHANGE_ME` value in place keeps the
+   app locked: requests without a Cloudflare login get a 401, and with `CHANGE_ME` Access
+   values every logged-in request gets a 503, never a pass. A `CHANGE_ME` owner email matches
+   nobody, and a `CHANGE_ME_NAS_LAN_IP` makes Docker refuse to start the project (invalid
+   IP), which is fail-closed. To turn the LAN port off entirely, delete that port line and
+   the `HAVERSACK_LAN_OWNER_PORT` line. Start the project.
 
 4. **Point the tunnel at the web port.** In the Cloudflare tunnel, set the public hostname's
    service to `http://<nas-lan-ip>:8080`, **never 8081**. Port 8081 is the owner-only LAN
@@ -43,8 +48,8 @@ published image `ghcr.io/<github-user>/haversack`.
 6. **Back up.** Open the web container's terminal and run `haversack db backup`. The backup
    is written under `/data`, on the `haversack-data` volume.
 
-7. **Update.** In the Project, pull the latest image, then rebuild or restart the Project so
-   both containers use it. Your data volume and `/data/haversack.toml` are kept.
+7. **Update.** Pull the latest image, then rebuild or recreate the Project so both containers
+   use it (a plain restart keeps the old image). Your data volume and `/data/haversack.toml` are kept.
 
 ## If your NAS user is not uid 1000
 

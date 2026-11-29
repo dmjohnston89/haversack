@@ -92,6 +92,12 @@ else
     fail "/sources/nas is mounted read-only"
 fi
 
+if docker exec "$WEB" cat /proc/mounts | awk '$2 == "/sources/consolidated" { n = split($4, o, ","); for (i = 1; i <= n; i++) if (o[i] == "ro") found = 1 } END { exit !found }'; then
+    pass "/sources/consolidated is mounted read-only"
+else
+    fail "/sources/consolidated is mounted read-only"
+fi
+
 if docker exec "$WEB" haversack db backup >/dev/null; then
     pass "haversack db backup exits 0"
 else
