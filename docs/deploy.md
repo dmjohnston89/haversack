@@ -34,14 +34,31 @@ published image `ghcr.io/<github-user>/haversack`.
    port: every request to it is trusted as the owner, with no Access check. Keep it on your
    LAN and do not expose it through the tunnel or your router.
 
-5. **Run the first scan.** Start it from the web UI, or open the web container's terminal in
-   the UGOS Docker app and run `haversack scan`. The worker container handles queued jobs.
+5. **Run the first scan.** Start it from the Sources page in the web UI; the job is queued
+   and the worker container runs it at low priority. Or open the **worker** container's
+   terminal in the UGOS Docker app and run `ionice -c3 nice -n 10 haversack scan`. Do not
+   run `haversack scan` in the web container: it would run inside the web process, under its
+   small memory limit and without low priority.
 
 6. **Back up.** Open the web container's terminal and run `haversack db backup`. The backup
    is written under `/data`, on the `haversack-data` volume.
 
 7. **Update.** In the Project, pull the latest image, then rebuild or restart the Project so
    both containers use it. Your data volume and `/data/haversack.toml` are kept.
+
+## If your NAS user is not uid 1000
+
+The data volume is owned by 1000:1000 when first created. If the NAS user that can read both
+shares has another uid:gid, set that in `user:` and change the volume's owner once:
+
+```
+docker volume ls
+docker run --rm -u 0 -v <volume-name>:/data ghcr.io/<github-user>/haversack:latest chown -R UID:GID /data
+```
+
+UGOS may prefix the volume name with the project name (for example `myproject_haversack-data`),
+so take the exact name from `docker volume ls`. Replace `UID:GID` with your ids. The container
+refuses to start until /data is writable by its user.
 
 ## First start
 

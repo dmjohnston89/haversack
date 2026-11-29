@@ -12,10 +12,10 @@ RUN npm run build
 # Stage 2: Python runtime.
 FROM python:3.12-slim AS runtime
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.11.15 /uv /uvx /bin/
 
 ENV UV_LINK_MODE=copy \
-    UV_COMPILE_BYTECODE=1 \
+    UV_COMPILE_BYTECODE=1 \n    UV_NO_CACHE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
     HAVERSACK_CONFIG=/data/haversack.toml \

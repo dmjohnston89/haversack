@@ -1,5 +1,6 @@
 """Static checks on the container deploy files (the image itself is built and smoke-tested in CI)."""
 
+import os
 import re
 from pathlib import Path
 
@@ -31,7 +32,10 @@ def test_compose_no_personal_values():
 
 def test_docker_config_loads():
     config = load_config(DOCKER_TOML)
-    assert config.data_dir.as_posix().endswith("/data")
+    if os.name == "posix":
+        assert config.data_dir == Path("/data")
+    else:
+        assert config.data_dir.as_posix().endswith("/data")
     assert {r.name for r in config.roots} == {"nas", "consolidated"}
     assert config.access is None
 
@@ -50,3 +54,22 @@ def test_compose_placeholders_only():
     for ln in lines:
         if "/sources/" in ln:
             assert "CHANGE_ME" in ln.split(":/sources/")[0], ln
+
+
+def test_dockerfile_rulings():
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert 'CMD ["haversack", "serve", "--host", "0.0.0.0", "--port", "8080"]' in text
+    assert "CMD python /app/deploy/healthcheck.py" in text and "HEALTHCHECK" in text
+    assert re.search(r"^USER haversack$", text, re.M)
+    assert "useradd --uid 1000 --gid 1000" in text
+    assert "mkdir /data" in text and "chown 1000:1000 /data" in text
+    assert "FROM --platform=$BUILDPLATFORM node:24-slim" in text
+    assert "ghcr.io/astral-sh/uv:latest" not in text
+    assert "UV_NO_CACHE=1" in text
+
+
+def test_compose_worker_healthcheck_disabled():
+    text = COMPOSE.read_text(encoding="utf-8")
+    worker = text[text.index("\n  worker:") :]
+    assert re.search(r"healthcheck:\s*\n\s+disable: true", worker)
+    assert '"ionice", "-t", "-c3"' in worker

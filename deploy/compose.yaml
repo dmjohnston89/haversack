@@ -41,13 +41,16 @@ services:
     image: ghcr.io/CHANGE_ME_GITHUB_USER/haversack:latest
     # Same uid:gid as web.
     user: "CHANGE_ME_UID:CHANGE_ME_GID"
-    command: ["ionice", "-c3", "nice", "-n", "10", "haversack", "worker"]
+    command: ["ionice", "-t", "-c3", "nice", "-n", "10", "haversack", "worker"]
     volumes:
       - haversack-data:/data
       # Same host paths as web.
       - CHANGE_ME_STL_LIBRARY_HOST_PATH:/sources/nas:ro
       - CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Consolidated:/sources/consolidated:ro
     mem_limit: 1536m
+    # The image healthcheck probes the web ports, which the worker does not serve.
+    healthcheck:
+      disable: true
     depends_on:
       web:
         condition: service_healthy
