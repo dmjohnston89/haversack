@@ -4,15 +4,18 @@ Facts are re-derived from the model's files (their Locations' paths), so suggest
 after rules change. Accepted and ignored models are never touched; pinned fields are left alone.
 """
 
+import json
 import os
 import re
 from dataclasses import dataclass
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from haversack.db.models import File, Location, Model, Release, Rule, Suggestion, Variant, VariantFile
-from haversack.intake.analyze import Analyzer, Seg, display_name, humanize, split_scope_key
+from haversack.db.models import (
+    Creator, File, Location, Model, Release, Rule, SourceRoot, Suggestion, Variant, VariantFile,
+)
+from haversack.intake.analyze import Analyzer, Seg, display_name, humanize, scope_skip, split_scope_key
 from haversack.intake.normalize import make_key, normalize_segment
 from haversack.intake.rules import Entry, RuleSet
 from haversack.intake.tokens import model_stem
@@ -51,6 +54,22 @@ def builtin_id(rules: RuleSet, op: str) -> int | None:
     return e.rule_id if e is not None else None
 
 
+def source_ids(session: Session, rules: RuleSet) -> dict[str, int]:
+    """Rule id per suggestion-source op: the active rule, else the builtin row even if disabled,
+    so a suggestion never goes out without a rule id."""
+    fallback: dict[str, int] = {}
+    for r in session.scalars(
+        select(Rule).where(Rule.kind == "normalize", Rule.origin == "builtin").order_by(Rule.id)
+    ):
+        op = (r.payload or {}).get("op")
+        if op:
+            fallback.setdefault(op, r.id)
+    active: dict[str, int] = {}
+    for e in rules.normalize:
+        active.setdefault(e.value, e.rule_id)
+    return {**fallback, **active}
+
+
 def rule_labels(session: Session, ids) -> dict[int, str]:
     ids = {i for i in ids if i is not None}
     if not ids:
@@ -82,8 +101,9 @@ def _alias_remainder(alias, display: str) -> str:
 class _Facts:
     """Creator and release found in the folders above a model's name."""
 
-    def __init__(self, rules: RuleSet):
+    def __init__(self, rules: RuleSet, ids: dict[str, int]):
         self.rules = rules
+        self.release_fallback = ids.get("release_date_led")
         self.aliases = {a.rule_id: a for a in rules.aliases}
         self.patterns = [e for e in rules.normalize if e.value == "creator_pattern" and e.regex is not None]
         self.date_ids = {e.rule_id for e in rules.normalize if e.value == "date_hint"}
@@ -104,7 +124,7 @@ class _Facts:
                 if rest and release is None:
                     norm = normalize_segment(rest, self.rules)
                     if norm.date_hint:
-                        rule = next((i for i in norm.fired if i in self.date_ids), None)
+                        rule = next((i for i in norm.fired if i in self.date_ids), self.release_fallback)
                         release = Draft("release", {"title": norm.display, "date": norm.date_hint}, RELEASE_CONF,
                                         rule, f'Release "{norm.display}" ({norm.date_hint}) from folder "{display}"')
             else:
@@ -121,7 +141,7 @@ class _Facts:
                 found is None and creator is not None and release is None
                 and seg.cls.kind == "release" and seg.norm.date_hint
             ):
-                rule = next((i for i in seg.cls.fired if i in self.date_ids), None)
+                rule = next((i for i in seg.cls.fired if i in self.date_ids), self.release_fallback)
                 release = Draft("release", {"title": display, "date": seg.norm.date_hint}, RELEASE_CONF, rule,
                                 f'Release "{display}" ({seg.norm.date_hint}) from date-led folder "{display}" '
                                 f'under creator "{creator.value}"')
@@ -165,7 +185,7 @@ def _display_path(loc: Location) -> str:
 
 def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     """The suggestions the model's files support right now (not yet written)."""
-    _, _, name_key = split_scope_key(model.scope_key or "")
+    root_part, _, name_key = split_scope_key(model.scope_key or "")
     rows = session.execute(
         select(VariantFile, Variant, Location)
         .join(Variant, Variant.id == VariantFile.variant_id)
@@ -176,14 +196,23 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     if not rows:
         return []
     analyzer = Analyzer(rules, lambda i: session.get(Location, i))
-    facts = _Facts(rules)
+    ids = source_ids(session, rules)
+    facts = _Facts(rules, ids)
+    root_names = {r.id: r.name for r in session.scalars(select(SourceRoot))}
     drafts: list[Draft] = []
     name: Draft | None = None
     folders: dict[tuple, None] = {}  # (root_id, archive_id, folder, recursive) -> thumbnail search places
     resin: Draft | None = None
     resin_rank = 99
     for vf, variant, loc in rows:
+        # Skip the scope prefix folders exactly as grouping did (the key's root part is "<root>/<prefix>").
+        root_name = root_names.get(loc.root_id, "")
+        prefix = root_part[len(root_name) + 1:] if root_part.startswith(root_name + "/") else ""
         segs, filename = analyzer.chain(loc)
+        n = 0
+        while n < scope_skip(prefix) and n < len(segs) and segs[n].archive_id is None:
+            n += 1
+        segs = segs[n:]
         idx = next((i for i in range(len(segs) - 1, -1, -1)
                     if segs[i].norm.key == name_key and segs[i].cls.kind == "name"), None)
         if idx is not None:
@@ -191,12 +220,12 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
             if name is None or name.confidence < NAME_SEGMENT:
                 where = "archive" if seg.is_archive else "folder"
                 name = Draft("name", display_name(seg.norm.display), NAME_SEGMENT,
-                             builtin_id(rules, "name_segment"), f'Name from {where} "{seg.norm.display}"')
+                             ids.get("name_segment"), f'Name from {where} "{seg.norm.display}"')
             facts.scan(segs[:idx])
             folders[(loc.root_id, seg.archive_id, seg.folder, True)] = None
         else:
             if name is None:
-                name = Draft("name", humanize(name_key), NAME_STEM, builtin_id(rules, "name_stem"),
+                name = Draft("name", humanize(name_key), NAME_STEM, ids.get("name_stem"),
                              f'Name from file name "{filename}"')
             facts.scan(segs)
             container = loc.archive_location_id
@@ -204,14 +233,14 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
             folders[(loc.root_id, container, os.path.dirname(inner or ""), False)] = None
         fmt = (vf.format or loc.ext or "").lower()
         if fmt in PROJECT_EXTS and resin_rank > 0:
-            resin_rank, resin = 0, Draft("print_type", "resin", RESIN, builtin_id(rules, "print_type_resin"),
+            resin_rank, resin = 0, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
                                          "Print type resin: Lychee/Chitubox project files present")
         elif variant.support == "presupported" and resin_rank > 1:
-            rule = analyzer.tokens(segs, filename, loc.ext).support_rule or builtin_id(rules, "print_type_resin")
+            rule = analyzer.tokens(segs, filename, loc.ext).support_rule or ids.get("print_type_resin")
             resin_rank, resin = 1, Draft("print_type", "resin", RESIN, rule,
                                          "Print type resin: presupported files present")
         elif fmt in RESIN_SLICED_EXTS and resin_rank > 2:
-            resin_rank, resin = 2, Draft("print_type", "resin", RESIN, builtin_id(rules, "print_type_resin"),
+            resin_rank, resin = 2, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
                                          f"Print type resin: resin sliced files present (.{fmt})")
     if name is not None:
         drafts.append(name)
@@ -220,17 +249,24 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     if facts.release is not None:
         drafts.append(facts.release)
         value = facts.release.value
-        purchased = session.scalars(
-            select(Release).where(
-                func.lower(Release.title) == value["title"].lower(),
-                Release.purchased.is_(True),
-                or_(Release.date_hint.is_(None), Release.date_hint == value["date"]),
-            ).limit(1)
-        ).first()
+        # A release is only ever suggested under a creator; match the release of that creator only.
+        purchased = None
+        if facts.creator is not None:
+            purchased = session.scalars(
+                select(Release)
+                .join(Creator, Creator.id == Release.creator_id)
+                .where(
+                    func.lower(Creator.name) == str(facts.creator.value).lower(),
+                    func.lower(Release.title) == value["title"].lower(),
+                    Release.purchased.is_(True),
+                    (Release.date_hint.is_(None)) | (Release.date_hint == value["date"]),
+                )
+                .limit(1)
+            ).first()
         if purchased is not None:
-            drafts.append(Draft("purchased", True, RELEASE_CONF, builtin_id(rules, "purchased_release"),
+            drafts.append(Draft("purchased", True, RELEASE_CONF, ids.get("purchased_release"),
                                 f'Purchased: release "{purchased.title}" is marked purchased'))
-    drafts.append(resin or Draft("print_type", "either", EITHER, builtin_id(rules, "print_type_either"),
+    drafts.append(resin or Draft("print_type", "either", EITHER, ids.get("print_type_either"),
                                  "Print type either: no resin-only files present"))
     best = None
     for root_id, archive_id, folder, recursive in folders:
@@ -242,9 +278,13 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
             if best is None or (f.size, -f.id) > (best[1].size, -best[1].id):
                 best = (loc, f)
     if best is not None:
-        drafts.append(Draft("thumbnail", best[1].id, THUMBNAIL, builtin_id(rules, "thumbnail_image"),
+        drafts.append(Draft("thumbnail", best[1].id, THUMBNAIL, ids.get("thumbnail_image"),
                             f'Thumbnail from image "{_display_path(best[0])}"'))
-    return drafts
+    return [d for d in drafts if d.rule_id is not None]  # every suggestion carries a rule id
+
+
+def json_key(value) -> str:
+    return json.dumps(value, sort_keys=True)
 
 
 def model_confidence(model: Model, drafts: list[Draft]) -> float | None:
@@ -274,6 +314,13 @@ def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggesti
         .where(Suggestion.model_id == model.id, Suggestion.status == "pending", Suggestion.field.in_(SUGGESTED_FIELDS))
         .order_by(Suggestion.id)
     ).all()
+    rejected = {
+        (s.field, json_key(s.value))
+        for s in session.scalars(
+            select(Suggestion).where(Suggestion.model_id == model.id, Suggestion.status == "rejected")
+        )
+    }
+    wanted = {f: w for f, w in wanted.items() if (f, json_key(w[0].value)) not in rejected}  # never resurrect
     result: list[Suggestion] = []
     kept: set[str] = set()
     for s in pending:

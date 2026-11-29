@@ -273,7 +273,7 @@ def test_images_feed_thumbnail_only(env):
 def test_scope_prefix_limits_and_is_not_a_name(env):
     env.add({"Downloads/Goblin.stl": 100, "Other/Orc/Orc.stl": 120}).index()
     env.group(InboxScope("imp", "Downloads"))
-    assert [(m.name, m.scope_key) for m in env.models()] == [("Goblin", "imp||goblin")]
+    assert [(m.name, m.scope_key) for m in env.models()] == [("Goblin", "imp/Downloads||goblin")]
 
 
 def test_suggestion_explanations_have_rule_ids(env):
@@ -336,22 +336,78 @@ def test_inbox_scope_unknown_root_rejected(tmp_path):
 # ---------------------------------------------------------------- worker
 
 
-def test_hash_job_chains_group(env):
+def _jobs(env, kind):
     from haversack.db.models import Job
+
+    env.session.expire_all()
+    return env.session.scalars(select(Job).where(Job.kind == kind).order_by(Job.id)).all()
+
+
+def test_scan_hash_group_pipeline_full_hashes_scoped_files(env):
+    """A unique scoped file (no size twin) and its image get a File and are grouped, through the worker."""
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    env.add({"Behir/Behir_Body.stl": 100, "Behir/render.png": 40})
+    enqueue(env.session, "scan", {"root": "imp"})
+    run_worker(env.cfg, once=True)
+    (group,) = _jobs(env, "group")
+    assert group.status == "done" and group.payload == {"trigger": "hash"}
+    assert group.progress["candidates_new"] == 1
+    assert group.progress["scopes"] == [{"root": "imp", "prefix": "", "candidates_new": 1, "candidates_updated": 0,
+                                         "files_grouped": 1, "add_file_suggestions": 0, "skipped_leftover": 0,
+                                         "skipped_unnamed": 0}]
+    (model,) = env.models()
+    assert model.name == "Behir"
+    png = env.session.scalars(select(Location).where(Location.rel_path == "Behir/render.png")).one()
+    assert png.file_id is not None and env.suggestion(model, "thumbnail").value == png.file_id
+
+
+def test_library_root_stays_candidates_mode(tmp_path):
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    lib = make_tree(tmp_path / "lib", {"Orc/Orc.stl": 100})
+    imp = make_tree(tmp_path / "imp", {"Elf/Elf.stl": 120})
+    cfg = Config(data_dir=tmp_path / "data", leftover_patterns=[], min_dup_size=0, roots=[
+        RootConfig(name="lib", path=lib, kind="library"), RootConfig(name="imp", path=imp, kind="import")])
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    try:
+        enqueue(session, "scan", {"root": "lib"})
+        enqueue(session, "scan", {"root": "imp"})
+        run_worker(cfg, once=True)
+        locs = {loc.rel_path: loc.file_id for loc in session.scalars(select(Location))}
+        assert locs["Orc/Orc.stl"] is None and locs["Elf/Elf.stl"] is not None
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_hash_without_in_scope_work_does_not_group(env):
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    env.add({"Behir/Behir_Body.stl": 100})
+    enqueue(env.session, "scan", {"root": "imp"})
+    run_worker(env.cfg, once=True)
+    assert len(_jobs(env, "group")) == 1
+    enqueue(env.session, "hash", {"mode": "candidates"})  # nothing new in scope
+    run_worker(env.cfg, once=True)
+    assert len(_jobs(env, "group")) == 1
+
+
+def test_manual_group_job_full_hashes_first(env):
     from haversack.jobs.queue import enqueue
     from haversack.jobs.worker import run_worker
 
     env.add({"Behir/Behir_Body.stl": 100})
     sync_roots(env.session, env.cfg)
-    scan_root(env.session, env.cfg, "imp")
-    enqueue(env.session, "hash", {"mode": "all"})
+    scan_root(env.session, env.cfg, "imp")  # scanned, never hashed
+    enqueue(env.session, "group", {})
     run_worker(env.cfg, once=True)
-    env.session.expire_all()
-    (group,) = env.session.scalars(select(Job).where(Job.kind == "group")).all()
+    (group,) = _jobs(env, "group")
     assert group.status == "done" and group.progress["candidates_new"] == 1
-    assert group.progress["scopes"] == [{"root": "imp", "prefix": "", "candidates_new": 1, "candidates_updated": 0,
-                                         "files_grouped": 1, "add_file_suggestions": 0, "skipped_leftover": 0}]
-    assert [m.name for m in env.models()] == ["Behir"]
 
 
 def test_hash_job_without_scopes_does_not_group(tmp_path):
@@ -371,3 +427,108 @@ def test_hash_job_without_scopes_does_not_group(tmp_path):
     finally:
         session.close()
         engine.dispose()
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_prefix_keeps_same_named_models_apart(env):
+    env.add({"Pack1/Goblin/x.stl": 100, "Pack2/Goblin/y.stl": 120}).index()
+    env.group()
+    assert sorted(m.scope_key for m in env.models()) == ["imp|pack1|goblin", "imp|pack2|goblin"]
+
+
+def test_noise_folders_do_not_split_a_model(env):
+    env.add({"Heroes/Behir/Supported/Behir_Supported.stl": 100,
+             "Heroes/Behir/Unsupported/Behir_Unsupported.stl": 120}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.scope_key == "imp||behir"  # the "Heroes" bucket is not part of the key
+
+
+def test_rejected_suggestion_not_resurrected(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    name = env.suggestion(model, "name")
+    name.status = "rejected"
+    env.session.commit()
+    env.add({"Behir/Behir_Head.stl": 120}).index()
+    assert env.group().candidates_updated == 1  # suggestions re-run
+    assert env.session.scalars(select(Suggestion).where(
+        Suggestion.model_id == model.id, Suggestion.field == "name", Suggestion.status == "pending")).all() == []
+
+
+def test_rejected_add_files_not_resurrected(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    model.status = "accepted"
+    env.session.commit()
+    env.add({"Behir/Behir_Head.stl": 120}).index()
+    env.group()
+    env.suggestion(model, "add_files").status = "rejected"
+    env.session.commit()
+    assert env.group().add_file_suggestions == 0
+    assert env.session.scalars(select(Suggestion).where(
+        Suggestion.field == "add_files", Suggestion.status == "pending")).all() == []
+
+
+def test_two_scopes_on_one_root_stay_apart(env):
+    env.add({"Downloads/Behir/Behir_Body.stl": 100, "Other/Behir/Behir_Body2.stl": 120}).index()
+    a, b = InboxScope("imp", "Downloads"), InboxScope("imp", "Other")
+    env.group(a)
+    env.group(b)
+    models = env.models()
+    assert sorted(m.scope_key for m in models) == ["imp/Downloads||behir", "imp/Other||behir"]
+    models[0].status = "accepted"
+    env.session.commit()
+    env.add({"Downloads/Behir/Behir_Head.stl": 130, "Other/Behir/Behir_Head2.stl": 140}).index()
+    for _ in range(2):
+        env.group(a)
+        env.group(b)
+    after = env.counts()
+    env.group(a)
+    env.group(b)
+    assert env.counts() == after
+    assert env.session.scalar(select(func.count()).select_from(Suggestion).where(Suggestion.field == "add_files")) == 1
+    assert len(env.vfiles(models[1])) == 2  # the candidate in the other scope took its own new file only
+
+
+def test_stale_add_files_withdrawn(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    model.status = "accepted"
+    env.session.commit()
+    env.add({"Behir/Behir_Head.stl": 120}).index()
+    env.group()
+    (env.src / "Behir" / "Behir_Head.stl").unlink()
+    env.index()
+    env.group()
+    assert env.session.scalars(select(Suggestion.status).where(Suggestion.field == "add_files")).all() == ["superseded"]
+
+
+def test_unnamed_file_skipped(env):
+    env.add({"___.stl": 100}).index()
+    stats = env.group()
+    assert stats.skipped_unnamed == 1 and env.models() == []
+
+
+def test_disabled_builtin_still_gives_rule_id(env):
+    rule = env.session.scalars(select(Rule).where(Rule.kind == "normalize", Rule.origin == "builtin")).all()
+    (name_rule,) = [r for r in rule if r.payload["name"] == "name-segment"]
+    name_rule.enabled = False
+    env.session.commit()
+    env.add({"Behir/Behir_Body.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    assert env.suggestion(model, "name").rule_id == name_rule.id
+
+
+def test_scope_prefix_folders_skipped_for_suggestions(env):
+    env.add({"Zed Patreon/Orc/Orc.stl": 100}).index()
+    env.group(InboxScope("imp", "Zed Patreon"))
+    (model,) = env.models()
+    assert model.scope_key == "imp/Zed Patreon||orc"
+    assert env.session.scalars(select(Suggestion).where(Suggestion.field == "creator")).all() == []

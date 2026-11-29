@@ -43,13 +43,14 @@ class PathInfo:
     segs: tuple[Seg, ...]
     filename: str
     name_index: int | None  # index into segs of the model-name segment; None = name from the file stem
-    name_key: str
+    name_key: str  # "" when nothing usable is left (such a file is not grouped)
     name_display: str
-    prefix_key: str  # creator/release segment keys above the name, joined by " / "
+    prefix_key: str  # creator/release/name segment keys above the model name, joined by " / "
     tokens: FileTokens
 
-    def scope_key(self, root: str) -> str:
-        return f"{root}|{self.prefix_key}|{self.name_key}"
+    def scope_key(self, root_part: str) -> str:
+        """`root_part` is the root name, or "<root>/<scope prefix>" for a scope with a prefix."""
+        return f"{root_part}|{self.prefix_key}|{self.name_key}"
 
 
 def humanize(key: str) -> str:
@@ -61,9 +62,21 @@ def display_name(display: str) -> str:
 
 
 def split_scope_key(scope_key: str) -> tuple[str, str, str]:
+    """(root part, prefix key, name key); the root part may be "<root>/<scope prefix>"."""
     root, _, rest = scope_key.partition("|")
     prefix, _, name = rest.rpartition("|")
     return root, prefix, name
+
+
+def scope_root_part(root: str, prefix: str) -> str:
+    prefix = prefix.strip("/")
+    return f"{root}/{prefix}" if prefix else root
+
+
+def scope_skip(prefix: str) -> int:
+    """How many leading loose folders a scope prefix covers."""
+    prefix = prefix.strip("/")
+    return len(prefix.split("/")) if prefix else 0
 
 
 class Analyzer:
@@ -140,7 +153,9 @@ class Analyzer:
         while n < skip and n < len(segs) and segs[n].archive_id is None:
             n += 1
         segs = segs[n:]
-        name_index = next((i for i in range(len(segs) - 1, -1, -1) if segs[i].cls.kind == "name"), None)
+        name_index = next(
+            (i for i in range(len(segs) - 1, -1, -1) if segs[i].cls.kind == "name" and segs[i].norm.key), None
+        )
         if name_index is not None:
             seg = segs[name_index]
             name_key, name_display = seg.norm.key, display_name(seg.norm.display)
@@ -150,7 +165,10 @@ class Analyzer:
             name_key = make_key(stem)
             name_display = humanize(name_key)
             above = segs
-        prefix_key = " / ".join(s.norm.key for s in above if s.cls.kind in ("creator", "release"))
+        # Every identifying folder above the model (noise and buckets aside) keeps same-named models apart.
+        prefix_key = " / ".join(
+            s.norm.key for s in above if s.cls.kind in ("creator", "release", "name") and s.norm.key
+        )
         return PathInfo(
             segs=tuple(segs),
             filename=filename,

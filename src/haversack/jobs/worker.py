@@ -8,15 +8,15 @@ import time
 from collections.abc import Callable
 from time import monotonic
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from haversack.archives.unpack import unpack_pending
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
-from haversack.db.models import Job
-from haversack.intake.group import group_all
+from haversack.db.models import Job, Location
+from haversack.intake.group import group_all, inbox_location_clause
 from haversack.jobs.queue import claim_next, complete, enqueue, fail, reset_stale
 from haversack.scan.hasher import hash_pending
 from haversack.scan.scanner import scan_root, sync_roots
@@ -42,22 +42,38 @@ def _unpack(session: Session, config: Config, payload: dict, progress: Callable[
     return dataclasses.asdict(stats)
 
 
+def _hashed_in_scope(session: Session, clause) -> int:
+    return session.scalar(select(func.count()).select_from(Location).where(clause, Location.file_id.is_not(None)))
+
+
 def _hash(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
+    # Library roots stay in the requested mode; inbox-scoped files are always fully hashed so they can be grouped.
+    scoped = inbox_location_clause(session, config)
+    before = _hashed_in_scope(session, scoped) if scoped is not None else 0
     stats = hash_pending(
-        session, config, mode=payload.get("mode", "candidates"), progress=lambda s: progress(dataclasses.asdict(s))
+        session, config, mode=payload.get("mode", "candidates"),
+        progress=lambda s: progress(dataclasses.asdict(s)), full_where=scoped,
     )
-    # Newly hashed files may belong in the import inbox; one queued group run covers them all.
+    # Group only when this job hashed an in-scope Location; one queued group run covers them all.
     # (Not enqueue(): that would return a group job that is already running and miss these files.)
-    if config.all_inbox_scopes() and session.scalar(
-        select(Job.id).where(Job.kind == "group", Job.status == "queued").limit(1)
-    ) is None:
-        session.add(Job(kind="group", payload={}, status="queued", attempts=0))
+    if (
+        scoped is not None
+        and _hashed_in_scope(session, scoped) != before
+        and session.scalar(select(Job.id).where(Job.kind == "group", Job.status == "queued").limit(1)) is None
+    ):
+        session.add(Job(kind="group", payload={"trigger": "hash"}, status="queued", attempts=0))
         session.commit()
     return dataclasses.asdict(stats)
 
 
 def _group(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
-    return group_all(session, config)
+    """Group every inbox scope. A manual run (payload {}) first fully hashes the scoped files;
+    a run queued by a hash job ({"trigger": "hash"}) skips that, the hash job just did it."""
+    if payload.get("trigger") != "hash":
+        scoped = inbox_location_clause(session, config)
+        if scoped is not None:
+            hash_pending(session, config, mode="candidates", full_where=scoped)
+    return group_all(session, config, progress=progress)
 
 
 JOB_HANDLERS: dict[str, Handler] = {"scan": _scan, "hash": _hash, "unpack": _unpack, "group": _group}

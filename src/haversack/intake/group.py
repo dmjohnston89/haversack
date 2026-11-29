@@ -8,20 +8,22 @@ batches of whole models, so an interrupted run never leaves a half-built candida
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
 
 from haversack.config import Config, InboxScope
 from haversack.db.models import Location, Model, SourceRoot, Suggestion, Variant, VariantFile
-from haversack.intake.analyze import Analyzer, PathInfo
-from haversack.intake.rules import RuleSet, active_rules
-from haversack.intake.suggest import NAME_SEGMENT, NAME_STEM, builtin_id, explain, rule_labels, suggest_for
+from haversack.intake.analyze import Analyzer, PathInfo, scope_root_part, scope_skip
+from haversack.intake.rules import active_rules
+from haversack.intake.suggest import NAME_SEGMENT, NAME_STEM, explain, rule_labels, source_ids, suggest_for
 
 logger = logging.getLogger("haversack.group")
 
 GROUP_KINDS = ("mesh", "slicer_project", "sliced")  # images only feed thumbnails
+HASH_KINDS = (*GROUP_KINDS, "image")  # scoped Locations that are always fully hashed
 COMMIT_EVERY_MODELS = 100
 _IN_CHUNK = 500
 _STATUS_ORDER = {"accepted": 0, "candidate": 1, "ignored": 2}
@@ -34,6 +36,7 @@ class GroupStats:
     files_grouped: int = 0  # VariantFiles created
     add_file_suggestions: int = 0  # add_files suggestions created (an unchanged pending one is kept)
     skipped_leftover: int = 0  # leftover-area Locations whose File has a copy outside leftover areas
+    skipped_unnamed: int = 0  # files whose path and name leave no usable model name
 
 
 def _chunks(items: list, size: int = _IN_CHUNK):
@@ -44,6 +47,21 @@ def _chunks(items: list, size: int = _IN_CHUNK):
 def _under(column, prefix: str):
     """Index-friendly `column` is strictly below folder `prefix` ("/" < "0" in byte order)."""
     return (column > prefix + "/") & (column < prefix + "0")
+
+
+def _scope_where(root_id: int, prefix: str):
+    prefix = prefix.strip("/")
+    clause = Location.root_id == root_id
+    return clause & _under(Location.rel_path, prefix) if prefix else clause
+
+
+def inbox_location_clause(session: Session, config: Config):
+    """SQL clause matching the live groupable or image Locations of every inbox scope; None without scopes."""
+    roots = {r.name: r.id for r in session.scalars(select(SourceRoot))}
+    parts = [_scope_where(roots[s.root], s.prefix) for s in config.all_inbox_scopes() if s.root in roots]
+    if not parts:
+        return None
+    return Location.missing.is_(False) & Location.kind.in_(HASH_KINDS) & or_(false(), *parts)
 
 
 def _files_outside_leftover(session: Session, file_ids: set[int]) -> set[int]:
@@ -98,12 +116,15 @@ def _add_files_value(members: list[tuple[Location, PathInfo]]) -> dict:
 
 
 def _suggest_add_files(
-    session: Session, model: Model, members: list[tuple[Location, PathInfo]], rules: RuleSet, stats: GroupStats
+    session: Session, model: Model, members: list[tuple[Location, PathInfo]], rule_id: int | None,
+    stats: GroupStats,
 ) -> None:
-    """One pending add_files suggestion for an accepted model, replacing a different pending one."""
+    """One pending add_files suggestion for an accepted model, replacing a different pending one.
+
+    A file set the owner already rejected for this model is not suggested again.
+    """
     value = _add_files_value(members)
     n = len(value["file_ids"])
-    rule_id = builtin_id(rules, "add_files")
     text = explain(
         f'Add {n} file{"s" if n != 1 else ""} to accepted model "{model.name}": same model name and prefix',
         rule_id, rule_labels(session, [rule_id]),
@@ -118,20 +139,50 @@ def _suggest_add_files(
         return
     for s in pending:
         s.status = "superseded"
+    rejected = session.scalars(
+        select(Suggestion.value).where(
+            Suggestion.model_id == model.id, Suggestion.field == "add_files", Suggestion.status == "rejected"
+        )
+    ).all()
+    if any(set((v or {}).get("file_ids", [])) == set(value["file_ids"]) for v in rejected):
+        session.flush()
+        return
     session.add(Suggestion(model_id=model.id, field="add_files", value=value, confidence=confidence,
                            rule_id=rule_id, explanation=text, status="pending"))
     stats.add_file_suggestions += 1
     session.flush()
 
 
-def group_scope(session: Session, config: Config, scope: InboxScope) -> GroupStats:
+def _supersede_stale_add_files(session: Session, root_part: str, fresh: set[int]) -> None:
+    """Withdraw pending add_files of this scope's accepted models that got no files this run:
+    their files have since been placed, vanished or moved to another key."""
+    stale = session.scalars(
+        select(Suggestion)
+        .join(Model, Model.id == Suggestion.model_id)
+        .where(
+            Suggestion.field == "add_files",
+            Suggestion.status == "pending",
+            Model.scope_key > root_part + "|",
+            Model.scope_key < root_part + "}",  # "}" sorts right after "|"
+        )
+    ).all()
+    for s in stale:
+        if s.model_id not in fresh:
+            s.status = "superseded"
+
+
+def group_scope(
+    session: Session, config: Config, scope: InboxScope, progress: Callable[[GroupStats], None] | None = None
+) -> GroupStats:
     stats = GroupStats()
     root = session.scalars(select(SourceRoot).where(SourceRoot.name == scope.root)).one_or_none()
     if root is None:
         logger.warning("inbox scope %r: root not indexed yet", scope.root)
         return stats
     rules = active_rules(session)
+    add_files_rule = source_ids(session, rules).get("add_files")
     prefix = scope.prefix.strip("/")
+    root_part = scope_root_part(scope.root, prefix)
     live = (Location.root_id == root.id, Location.missing.is_(False), Location.kind.in_(GROUP_KINDS))
     in_scope = (_under(Location.rel_path, prefix),) if prefix else ()
     locs = session.scalars(
@@ -162,13 +213,17 @@ def group_scope(session: Session, config: Config, scope: InboxScope) -> GroupSta
         a.id: a for a in session.scalars(select(Location).where(Location.root_id == root.id, Location.kind == "archive"))
     }
     analyzer = Analyzer(rules, lambda i: archives.get(i) or session.get(Location, i))
-    skip = len(prefix.split("/")) if prefix else 0
+    skip = scope_skip(prefix)
     groups: dict[str, list[tuple[Location, PathInfo]]] = defaultdict(list)
     for file_id, loc in best.items():
         if file_id in placed:
             continue
         info = analyzer.analyze(loc, skip)
-        groups[info.scope_key(scope.root)].append((loc, info))
+        if not info.name_key:
+            stats.skipped_unnamed += 1
+            logger.info("inbox: no usable model name for %s %s", loc.rel_path, loc.member_path or "")
+            continue
+        groups[info.scope_key(root_part)].append((loc, info))
 
     keys = sorted(groups)
     existing: dict[str, list[Model]] = defaultdict(list)
@@ -176,6 +231,7 @@ def group_scope(session: Session, config: Config, scope: InboxScope) -> GroupSta
         for m in session.scalars(select(Model).where(Model.scope_key.in_(chunk)).order_by(Model.id)):
             existing[m.scope_key].append(m)
 
+    fresh_add_files: set[int] = set()
     for n, key in enumerate(keys, start=1):
         members = sorted(groups[key], key=lambda m: m[0].id)
         models = sorted(existing.get(key, []), key=lambda m: (_STATUS_ORDER.get(m.status, 9), m.id))
@@ -189,7 +245,8 @@ def group_scope(session: Session, config: Config, scope: InboxScope) -> GroupSta
             suggest_for(session, target, rules)
             stats.candidates_new += 1
         elif target.status == "accepted":
-            _suggest_add_files(session, target, members, rules, stats)
+            _suggest_add_files(session, target, members, add_files_rule, stats)
+            fresh_add_files.add(target.id)
         elif target.status == "candidate":
             _attach(session, target, members, stats)
             suggest_for(session, target, rules)
@@ -197,17 +254,28 @@ def group_scope(session: Session, config: Config, scope: InboxScope) -> GroupSta
         # an ignored model is left alone, and its new files stay out of the inbox
         if n % COMMIT_EVERY_MODELS == 0:
             session.commit()
+            if progress is not None:
+                progress(stats)
+    _supersede_stale_add_files(session, root_part, fresh_add_files)
     session.commit()
+    if progress is not None:
+        progress(stats)
     return stats
 
 
-def group_all(session: Session, config: Config) -> dict:
+def group_all(session: Session, config: Config, progress: Callable[[dict], None] | None = None) -> dict:
     """Run every inbox scope; returns the summed stats plus a per-scope breakdown."""
     total = GroupStats()
-    per_scope = []
+    per_scope: list[dict] = []
+
+    def summary(current: GroupStats | None = None) -> dict:
+        out = {k: v + (getattr(current, k) if current else 0) for k, v in total.__dict__.items()}
+        return {**out, "scopes": list(per_scope)}
+
     for scope in config.all_inbox_scopes():
-        s = group_scope(session, config, scope)
+        report = (lambda cur: progress(summary(cur))) if progress is not None else None
+        s = group_scope(session, config, scope, progress=report)
         per_scope.append({"root": scope.root, "prefix": scope.prefix, **s.__dict__})
         for k, v in s.__dict__.items():
             setattr(total, k, getattr(total, k) + v)
-    return {**total.__dict__, "scopes": per_scope}
+    return summary()

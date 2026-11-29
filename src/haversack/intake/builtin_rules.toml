@@ -465,3 +465,8 @@ op = 'thumbnail_image'
 kind = "normalize"
 name = "add-files-accepted"
 op = 'add_files'
+
+[[rule]]
+kind = "normalize"
+name = "release-date-led"
+op = 'release_date_led'

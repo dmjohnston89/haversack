@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import func, select
 
-from haversack.db.models import Model, Release, Rule, Suggestion
+from haversack.db.models import Creator, Model, Release, Rule, Suggestion
 from haversack.intake.rules import active_rules
 from haversack.intake.suggest import suggest_for
 from test_intake_group import Env
@@ -60,8 +60,11 @@ def test_no_creator_no_release_no_purchased(env):
     assert "creator" not in pending and "release" not in pending and "purchased" not in pending
 
 
-def test_purchased_via_release(env):
-    env.session.add(Release(title="Skragoths", date_hint="2021-10", purchased=True))
+def _bestiarum(env, release_creator):
+    creator = Creator(name=release_creator)
+    env.session.add(creator)
+    env.session.flush()
+    env.session.add(Release(title="Skragoths", date_hint="2021-10", purchased=True, creator_id=creator.id))
     env.session.add(Rule(
         kind="creator_alias",
         payload={"name": "a", "pattern": "Bestiarum", "pattern_type": "prefix", "creator": "Bestiarum Miniatures"},
@@ -69,9 +72,19 @@ def test_purchased_via_release(env):
     ))
     env.session.commit()
     env.add({"Bestiarum/2021-10 - Skragoths/Warrior/Warrior.stl": 100}).index().group()
-    pending = _pending(env, _model(env, "Warrior"))
+    return _pending(env, _model(env, "Warrior"))
+
+
+def test_purchased_via_release(env):
+    pending = _bestiarum(env, "Bestiarum Miniatures")
     assert pending["release"].value == {"title": "Skragoths", "date": "2021-10"}
+    assert pending["release"].rule_id is not None
     assert pending["purchased"].value is True and pending["purchased"].rule_id is not None
+
+
+def test_purchased_not_matched_across_creators(env):
+    pending = _bestiarum(env, "Somebody Else")
+    assert "release" in pending and "purchased" not in pending
 
 
 def test_resin_from_sliced_file(env):

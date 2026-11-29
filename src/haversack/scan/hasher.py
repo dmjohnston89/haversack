@@ -2,7 +2,8 @@
 
 Phase 1 fingerprints every Location lacking a `quick_fp`. Phase 2 full-hashes Locations
 of at least `config.min_dup_size` bytes sharing `(size, quick_fp)` with another one.
-Phase 3 (`mode="all"`) full-hashes the rest.
+Phase 3 (`mode="all"`) full-hashes the rest; with `full_where` it full-hashes the rest of just the
+Locations matching that clause (the import-inbox scopes), whatever the mode.
 
 Source reads happen with no write transaction open: results are collected in memory and
 applied together, then committed in batches, so an interrupted run resumes where it stopped
@@ -65,6 +66,7 @@ def _hash_pending(
     mode: Literal["candidates", "all"] = "candidates",
     progress: Callable[[HashStats], None] | None = None,
     should_stop: Callable[[], bool] = lambda: False,
+    full_where=None,
 ) -> HashStats:
     stats = HashStats()
     unresolved: set[int] = set()  # archive members skipped because their archive has no hash
@@ -202,6 +204,8 @@ def _hash_pending(
     # Phase 3: everything else.
     if mode == "all":
         full_hash_all(ids_where(Location.file_id.is_(None)))
+    elif full_where is not None:
+        full_hash_all(ids_where(Location.file_id.is_(None), full_where))
     return stats
 
 
@@ -211,8 +215,10 @@ def hash_pending(
     mode: Literal["candidates", "all"] = "candidates",
     progress: Callable[[HashStats], None] | None = None,
     should_stop: Callable[[], bool] = lambda: False,
+    full_where=None,
 ) -> HashStats:
-    stats = _hash_pending(session, config, mode, progress, should_stop)
+    """Hash pending Locations; `full_where` (a SQL clause on Location) also full-hashes every match."""
+    stats = _hash_pending(session, config, mode, progress, should_stop, full_where)
     if stats.members_unresolved:
         logger.warning("%d archive member(s) skipped: their archive has no hash yet", stats.members_unresolved)
     return stats
