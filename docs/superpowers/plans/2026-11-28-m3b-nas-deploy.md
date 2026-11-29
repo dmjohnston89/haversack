@@ -18,7 +18,7 @@
 - Python 3.12, uv, FastAPI and uvicorn
 - PyJWT with `[crypto]` (new dependency)
 - Docker multi-stage build: a node:24 stage builds the frontend; the runtime is python:3.12-slim
-- GitHub Actions: docker/setup-qemu-action, setup-buildx-action, login-action, build-push-action
+- GitHub Actions: native amd64 and arm64 runners, docker/setup-buildx-action, login-action, build-push-action
 - UGOS Docker app (Project = docker compose)
 
 **Spec:** docs/superpowers/specs/2026-11-27-haversack-design.md (§2 constraints, §5 architecture, §9 access control, §9a, §11 deployment, §12 milestone 3)
