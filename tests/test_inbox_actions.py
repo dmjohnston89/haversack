@@ -671,3 +671,52 @@ def test_set_support_counts_as_fix_and_validates(env):
     env.session.commit()
     s = inbox_stats(env.session)
     assert s.accepted_fixed == 1 and s.fixed_by_field == {"support": 1}
+
+
+def test_set_file_support_moves_only_ticked_files(env):
+    env.add({
+        "Meld/Meld_Body.stl": 100,
+        "Meld/Meld_Head.stl": 110,
+        "Meld/Meld_Leg.stl": 120,
+    }).index().group()
+    model = _model(env, "Meld")
+    (unknown,) = env.variants(model)
+    head, leg = [vf for vf in env.vfiles(model) if "Body" not in _path(env, vf)]
+    before = _dump(env)
+    actions.set_file_support(env.session, model.id, [head.file_id, leg.file_id], "presupported")
+    env.session.commit()
+    by_support = {v.support: v for v in env.variants(model)}
+    assert set(by_support) == {"unknown", "presupported"}
+    moved = {vf.file_id for vf in env.vfiles(model) if vf.variant_id == by_support["presupported"].id}
+    assert moved == {head.file_id, leg.file_id}
+    assert _commit(env, actions.undo_last(env.session)) is not None
+    assert _dump(env) == before
+
+
+def test_set_file_support_all_files_empties_old_variant(env):
+    env.add({
+        "Meld/Presupport/Meld_Body_Supported.stl": 100,
+        "Meld/Meld_Body.stl": 110,
+    }).index().group()
+    model = _model(env, "Meld")
+    unknown = next(v for v in env.variants(model) if v.support == "unknown")
+    ids = [vf.file_id for vf in env.vfiles(model) if vf.variant_id == unknown.id]
+    actions.set_file_support(env.session, model.id, ids, "presupported")
+    env.session.commit()
+    assert [v.support for v in env.variants(model)] == ["presupported"]
+    assert len(env.vfiles(model)) == 2
+
+
+def test_set_file_support_validates(env):
+    env.add({"Meld/Meld_Body.stl": 110}).index().group()
+    model = _model(env, "Meld")
+    (vf,) = env.vfiles(model)
+    for files, support in (([], "unsupported"), ([vf.file_id + 999], "unsupported"), ([vf.file_id], "nope")):
+        with pytest.raises(ActionError):
+            actions.set_file_support(env.session, model.id, files, support)
+        env.session.rollback()
+    actions.set_file_support(env.session, model.id, [vf.file_id], "unsupported")
+    env.session.commit()
+    actions.accept(env.session, [model.id])
+    env.session.commit()
+    assert inbox_stats(env.session).fixed_by_field == {"support": 1}

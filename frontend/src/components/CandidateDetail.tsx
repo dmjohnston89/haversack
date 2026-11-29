@@ -460,6 +460,8 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
   const [variants, setVariants] = useState<Set<number>>(new Set())
   const [files, setFiles] = useState<Set<number>>(new Set())
   const canSplit = d.status === 'candidate'
+  const canTick = d.status !== 'ignored'
+  const [markAs, setMarkAs] = useState('presupported')
   const printType = d.print_type ?? d.suggestions.find((s) => s.field === 'print_type' && s.status === 'pending')?.value
   const fdm = printType === 'fdm'
   const toggle = (set: Set<number>, id: number) => {
@@ -470,18 +472,33 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
   const looseFiles = (v: InboxVariant[]) =>
     v.filter((x) => !variants.has(x.id)).flatMap((x) => x.files.filter((f) => files.has(f.file_id)).map((f) => f.file_id))
   const chosen = variants.size + looseFiles(d.variants).length
+  const tickedFiles = () =>
+    [
+      ...d.variants.filter((x) => variants.has(x.id)).flatMap((x) => x.files.map((f) => f.file_id)),
+      ...looseFiles(d.variants),
+    ].sort((a, b) => a - b)
+  const clearTicks = () => {
+    setVariants(new Set())
+    setFiles(new Set())
+  }
 
   return (
     <section aria-label="Files" className={styles.section}>
       <h3>Files by variant</h3>
-      {canSplit && <p className={styles.hint}>Tick variants or files, then split them into a new model.</p>}
+      {canTick && (
+        <p className={styles.hint}>
+          {canSplit
+            ? 'Tick variants or files, then mark their support or split them into a new model.'
+            : 'Tick variants or files, then mark their support.'}
+        </p>
+      )}
       {d.variants.map((v) => {
         const label = chipLabel(v, fdm)
         const whole = variants.has(v.id)
         return (
           <div key={v.id} className={styles.variant}>
             <div className={styles.variantHead}>
-              {canSplit && (
+              {canTick && (
                 <input
                   type="checkbox"
                   aria-label={`Select variant ${label}`}
@@ -518,7 +535,7 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
             <ul className={styles.files}>
               {v.files.map((f) => (
                 <li key={f.id} title={f.path}>
-                  {canSplit && (
+                  {canTick && (
                     <input
                       type="checkbox"
                       aria-label={`Select file ${baseName(f.path)}`}
@@ -540,29 +557,53 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
           </div>
         )
       })}
-      {canSplit && (
-        <button
-          type="button"
-          disabled={chosen === 0 || busy}
-          onClick={async () => {
-            const ok = await run(
-              () =>
-                postInboxAction({
-                  action: 'split',
-                  ids: [d.id],
-                  variant_ids: [...variants].sort((a, b) => a - b),
-                  file_ids: looseFiles(d.variants),
-                }),
-              (r) => `Split into new model #${(r as { model_id?: number | null }).model_id ?? '?'}.`,
-            )
-            if (ok) {
-              setVariants(new Set())
-              setFiles(new Set())
-            }
-          }}
-        >
-          Split into new model
-        </button>
+      {canTick && (
+        <div className={styles.tickActions}>
+          <span className={styles.markRow}>
+            <button
+              type="button"
+              disabled={chosen === 0 || busy}
+              onClick={async () => {
+                const ids = tickedFiles()
+                const ok = await run(
+                  () => postInboxAction({ action: 'set_support', ids: [d.id], file_ids: ids, value: markAs }),
+                  `Marked ${plural(ids.length, 'file')} ${markAs}.`,
+                )
+                if (ok) clearTicks()
+              }}
+            >
+              Mark ticked files as
+            </button>
+            <select aria-label="Support to mark ticked files as" value={markAs} onChange={(e) => setMarkAs(e.target.value)}>
+              {SUPPORTS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </span>
+          {canSplit && (
+            <button
+              type="button"
+              disabled={chosen === 0 || busy}
+              onClick={async () => {
+                const ok = await run(
+                  () =>
+                    postInboxAction({
+                      action: 'split',
+                      ids: [d.id],
+                      variant_ids: [...variants].sort((a, b) => a - b),
+                      file_ids: looseFiles(d.variants),
+                    }),
+                  (r) => `Split into new model #${(r as { model_id?: number | null }).model_id ?? '?'}.`,
+                )
+                if (ok) clearTicks()
+              }}
+            >
+              Split into new model
+            </button>
+          )}
+        </div>
       )}
     </section>
   )

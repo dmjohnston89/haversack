@@ -347,3 +347,15 @@ def test_list_rows_carry_print_type(client):
     body = {"action": "set_field", "ids": [behir], "field": "print_type", "value": "fdm"}
     assert client.post("/api/inbox/actions", json=body).status_code == 200
     assert _by_name(client)["Behir"]["print_type"] == "fdm"
+
+
+def test_set_support_on_files_action(client):
+    ogre = _by_name(client)["Ogre"]
+    detail = client.get(f"/api/inbox/{ogre['id']}").json()
+    unsup = next(v for v in detail["variants"] if v["support"] == "unsupported")
+    fid = unsup["files"][0]["file_id"]
+    body = {"action": "set_support", "ids": [ogre["id"]], "file_ids": [fid], "value": "presupported"}
+    assert client.post("/api/inbox/actions", json=body).status_code == 200
+    after = client.get(f"/api/inbox/{ogre['id']}").json()
+    assert {v["support"] for v in after["variants"]} == {"presupported"}
+    assert client.post("/api/inbox/actions", json={**body, "variant_ids": [1]}).status_code == 422

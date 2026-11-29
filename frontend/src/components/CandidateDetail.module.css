@@ -396,3 +396,24 @@
     margin-left: 0;
   }
 }
+
+.tickActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.markRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.markRow select {
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}

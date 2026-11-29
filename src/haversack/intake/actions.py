@@ -497,6 +497,48 @@ def set_support(session: Session, model_id: int, variant_id: int, support: str) 
     return b.finish()
 
 
+def set_file_support(session: Session, model_id: int, file_ids, support: str) -> int:
+    """Move single files of a model into its variant with `support` (same scale and edition as the
+    variant each file comes from), creating that variant if needed; emptied variants go away."""
+    _begin(session)
+    if support not in SUPPORT_STATES:
+        raise Invalid(f"support must be one of {', '.join(SUPPORT_STATES)}")
+    (model,) = _models(session, [model_id], ("candidate", "accepted"))
+    file_ids = {int(i) for i in file_ids or ()}
+    if not file_ids:
+        raise Invalid("set_support on files needs file_ids")
+    variants = {v.id: v for v in session.scalars(
+        select(Variant).where(Variant.model_id == model.id).order_by(Variant.id))}
+    vfs = session.scalars(
+        select(VariantFile).where(VariantFile.variant_id.in_(list(variants) or [-1])).order_by(VariantFile.id)
+    ).all()
+    missing = file_ids - {vf.file_id for vf in vfs}
+    if missing:
+        raise Invalid(f"file(s) {sorted(missing)} are not in model {model.id}")
+    b = _Batch(session, "set_support", [model.id])
+    cache: dict = {}
+    moved = []
+    for vf in vfs:
+        src = variants[vf.variant_id]
+        if vf.file_id not in file_ids or src.support == support:
+            continue
+        dest = _variant_for(session, model.id, support, src.scale_mm, src.edition, cache)
+        have = set(session.scalars(select(VariantFile.file_id).where(VariantFile.variant_id == dest.id)))
+        if vf.file_id in have:
+            session.delete(vf)
+        else:
+            vf.variant_id = dest.id
+        moved.append(vf.file_id)
+        session.flush()
+    for v in variants.values():
+        if not session.scalar(select(func.count()).select_from(VariantFile).where(VariantFile.variant_id == v.id)):
+            session.delete(v)
+    session.flush()
+    b.correct(model.id, field="support", after={"support": support, "file_ids": sorted(moved)})
+    _resuggest(session, model)
+    return b.finish()
+
+
 def split(session: Session, model_id: int, variant_ids=(), file_ids=()) -> tuple[int, int]:
     """Move whole variants and/or single files of a candidate into a new candidate.
 
