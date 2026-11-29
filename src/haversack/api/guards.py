@@ -11,21 +11,43 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
 
 
-def _split_host(value: str) -> tuple[str, str]:
-    """Split a Host-style value into (lowercase host without brackets, port or '')."""
+def _split_host(value: str) -> tuple[str, int | None] | None:
+    """Parse a Host-style value into (lowercase host without brackets, port or None); None if malformed."""
     value = value.strip().lower()
     if value.startswith("["):
-        host, _, rest = value[1:].partition("]")
-        return host, rest.lstrip(":")
-    host, _, port = value.partition(":")
-    return host, port
+        host, sep, rest = value[1:].partition("]")
+        if not sep:
+            return None
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return None
+        port = ""
+        if rest:
+            if not rest.startswith(":"):
+                return None
+            port = rest[1:]
+            if not port:
+                return None
+    else:
+        host, _, port = value.partition(":")
+        if ":" in port or not host:
+            return None
+        if any(c in host for c in "[]@/?# "):
+            return None
+        if value.endswith(":"):
+            return None
+    if port and not (port.isascii() and port.isdigit()):
+        return None
+    return host, int(port) if port else None
 
 
 def host_allowed(host_header: str, extra: tuple[str, ...]) -> bool:
     """True for IP literals, localhost, *.local names and `extra` entries (ports are ignored)."""
-    host, _ = _split_host(host_header)
-    if not host:
+    parsed = _split_host(host_header)
+    if parsed is None or not parsed[0]:
         return False
+    host = parsed[0]
     try:
         ipaddress.ip_address(host)
         return True
@@ -34,14 +56,11 @@ def host_allowed(host_header: str, extra: tuple[str, ...]) -> bool:
     return host == "localhost" or host.endswith(".local") or host in extra
 
 
-def _norm_authority(host: str, port: str | int | None, default_port: int | None) -> str:
-    if port in (None, "", default_port) or str(port) == str(default_port):
-        return host
-    return f"{host}:{port}"
-
-
 def is_cross_site_write(method: str, headers) -> bool:
-    """A non-safe request is cross-site if Sec-Fetch-Site says so or its Origin host:port differs from Host."""
+    """A non-safe request is cross-site if Sec-Fetch-Site says so or its Origin host:port differs from Host.
+
+    A malformed or non-origin Origin (`null`, path, query, fragment, userinfo) counts as cross-site.
+    """
     if method.upper() in SAFE_METHODS:
         return False
     if headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
@@ -49,18 +68,20 @@ def is_cross_site_write(method: str, headers) -> bool:
     origin = headers.get("origin")
     if origin is None:
         return False
-    parts = urlsplit(origin)
+    if any(c in origin for c in "?#"):
+        return True
     try:
+        parts = urlsplit(origin)
         origin_port = parts.port
     except ValueError:
         return True
-    if not parts.hostname or parts.scheme not in DEFAULT_PORTS:
+    if parts.scheme not in DEFAULT_PORTS or not parts.hostname or parts.path or parts.username or parts.password:
         return True
     default = DEFAULT_PORTS[parts.scheme]
-    origin_auth = _norm_authority(parts.hostname.lower(), origin_port, default)
-    host, port = _split_host(headers.get("host", ""))
-    # The Host header carries no scheme, so elide the default port of the Origin's scheme.
-    return origin_auth != _norm_authority(host, port, default)
+    host = _split_host(headers.get("host", ""))
+    if host is None:
+        return True
+    return (parts.hostname.lower(), origin_port or default) != (host[0], host[1] or default)
 
 
 class GuardMiddleware:
@@ -70,17 +91,22 @@ class GuardMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         app = scope["app"]
         headers = Headers(scope=scope)
         detail = None
-        if app.state.mode == "lan" and not host_allowed(headers.get("host", ""), app.state.config.lan_allowed_hosts):
+        if len(headers.getlist("host")) > 1:
             detail = "Host not allowed"
-        elif is_cross_site_write(scope["method"], headers):
+        elif app.state.mode == "lan" and not host_allowed(headers.get("host", ""), app.state.config.lan_allowed_hosts):
+            detail = "Host not allowed"
+        elif is_cross_site_write(scope.get("method", "POST"), headers):  # a websocket handshake always counts
             detail = "Cross-site request blocked"
         if detail is not None:
-            await JSONResponse({"detail": detail}, status_code=403)(scope, receive, send)
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008, "reason": detail})
+            else:
+                await JSONResponse({"detail": detail}, status_code=403)(scope, receive, send)
             return
         await self.app(scope, receive, send)
