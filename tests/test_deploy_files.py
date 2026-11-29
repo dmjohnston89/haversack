@@ -76,3 +76,13 @@ def test_compose_worker_healthcheck_disabled():
     worker = text[text.index("\n  worker:") :]
     assert re.search(r"healthcheck:\s*\n\s+disable: true", worker)
     assert '"ionice", "-t", "-c3"' in worker
+
+
+def test_image_installs_7zip_with_rar():
+    docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "install -y --no-install-recommends 7zip" in docker
+    assert docker.count("7zz i | grep -q Rar") == 2  # probe for the fallback, then the build-failing check
+    smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
+    assert "7zz i" in smoke and "grep -q Rar" in smoke
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "apt-get install -y 7zip" in ci

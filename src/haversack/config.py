@@ -14,6 +14,8 @@ ROOT_KINDS: tuple[str, ...] = get_args(RootKind)
 DEFAULT_DATA_DIR = ".haversack-data"
 DEFAULT_LEFTOVER_PATTERNS = ["_cleanup/**", "_review/**", "Uploaded/**"]
 DEFAULT_MIN_DUP_SIZE = 4096
+DEFAULT_MAX_UNPACK_BYTES = 20 * 1024**3
+DEFAULT_MIN_FREE_BYTES = 10 * 1024**3
 
 
 @dataclass
@@ -64,6 +66,8 @@ class Config:
     leftover_patterns: list[str]
     db_path: Path | None = None
     min_dup_size: int = DEFAULT_MIN_DUP_SIZE  # smaller files never form duplicate groups
+    max_unpack_bytes: int = DEFAULT_MAX_UNPACK_BYTES  # per-archive extraction cap
+    min_free_bytes: int = DEFAULT_MIN_FREE_BYTES  # extraction never leaves less free on the data volume
     consolidate: ConsolidateConfig | None = None
     access: AccessConfig | None = None
     owner_emails: tuple[str, ...] = ()  # lowercased, stripped
@@ -238,6 +242,8 @@ def load_config(path: Path | None = None) -> Config:
         leftover_patterns=list(raw.get("leftover_patterns", DEFAULT_LEFTOVER_PATTERNS)),
         db_path=db_path,
         min_dup_size=int(raw.get("min_dup_size", DEFAULT_MIN_DUP_SIZE)),
+        max_unpack_bytes=int(raw.get("max_unpack_bytes", DEFAULT_MAX_UNPACK_BYTES)),
+        min_free_bytes=int(raw.get("min_free_bytes", DEFAULT_MIN_FREE_BYTES)),
         consolidate=consolidate,
         access=access,
         owner_emails=owner_emails,

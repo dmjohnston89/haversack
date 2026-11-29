@@ -1,0 +1,458 @@
+import io
+import os
+import shutil
+import stat
+import subprocess
+import zipfile
+from pathlib import Path
+
+import pytest
+from conftest import make_tree
+from sqlalchemy import select
+
+from haversack.archives.extract import (
+    ArchiveError,
+    ArchiveTooLarge,
+    extract_archive,
+    volume_role,
+)
+from haversack.archives.unpack import unpack_pending
+from haversack.config import Config, RootConfig
+from haversack.db.engine import init_db, session_factory
+from haversack.db.models import File, Location
+from haversack.scan.hasher import hash_pending
+from haversack.scan.scanner import scan_root, sync_roots
+
+NO_7Z = shutil.which("7zz") is None
+needs_7z = pytest.mark.skipif(NO_7Z, reason="7zz not installed")
+BIG = 10**12  # max_bytes that never triggers
+
+
+def _zip(path: Path, members: dict[str, bytes]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return path
+
+
+def _extract(src: Path, dest: Path, **kw):
+    return extract_archive(src, dest, max_bytes=kw.pop("max_bytes", BIG), min_free=kw.pop("min_free", 0))
+
+
+def test_zip_extracts_members_streaming(tmp_path):
+    src = _zip(tmp_path / "a.zip", {"top.stl": b"aaa", "sub/deep/x.stl": b"bbbbb", "sub/y.png": b"c"})
+    dest = tmp_path / "cache" / "h1"
+    res = _extract(src, dest)
+    assert {m.member_path: m.size for m in res.members} == {"top.stl": 3, "sub/deep/x.stl": 5, "sub/y.png": 1}
+    assert (dest / "sub" / "deep" / "x.stl").read_bytes() == b"bbbbb"
+    assert res.bytes_written == 9 and res.skipped == []
+    assert not dest.with_suffix(".partial").exists()
+    assert all(m.mtime_ns > 0 for m in res.members)
+
+
+def test_zip_slip_skipped(tmp_path):
+    src = tmp_path / "evil.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("ok.stl", b"ok")
+        zf.writestr("../evil.stl", b"x")
+        zf.writestr("a/../../evil2.stl", b"x")
+        zf.writestr("/abs.stl", b"x")
+        zf.writestr("C:/x.stl", b"x")
+        zf.writestr("..\\evil3.stl", b"x")
+        link = zipfile.ZipInfo("link.stl")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(link, "ok.stl")
+    dest = tmp_path / "cache" / "h"
+    res = _extract(src, dest)
+    assert [m.member_path for m in res.members] == ["ok.stl"]
+    reasons = {name.replace(chr(92), "/"): why for name, why in res.skipped}  # zipfile may normalise backslashes itself
+    assert set(reasons) == {"../evil.stl", "a/../../evil2.stl", "/abs.stl", "C:/x.stl", "../evil3.stl", "link.stl"}
+    assert "traversal" in reasons["../evil.stl"] and "absolute" in reasons["/abs.stl"]
+    assert "drive" in reasons["C:/x.stl"] and "link" in reasons["link.stl"]
+    created = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")}
+    assert created == {"evil.zip", "cache", "cache/h", "cache/h/ok.stl"}
+    assert sorted(p.name for p in dest.iterdir()) == ["ok.stl"]
+
+
+def test_too_large_raises_and_cleans(tmp_path):
+    src = _zip(tmp_path / "a.zip", {"a.stl": b"x" * 100})
+    dest = tmp_path / "cache" / "h"
+    with pytest.raises(ArchiveTooLarge):
+        _extract(src, dest, max_bytes=10)
+    assert not dest.exists() and not dest.with_suffix(".partial").exists()
+
+
+def test_free_space_floor_raises(tmp_path):
+    src = _zip(tmp_path / "a.zip", {"a.stl": b"x" * 10})
+    with pytest.raises(ArchiveTooLarge, match="free"):
+        _extract(src, tmp_path / "cache" / "h", min_free=10**18)
+    assert not (tmp_path / "cache" / "h").exists()
+
+
+def test_corrupt_zip_raises(tmp_path):
+    src = tmp_path / "bad.zip"
+    src.write_bytes(b"PK\x03\x04 this is not a zip")
+    dest = tmp_path / "cache" / "h"
+    with pytest.raises(ArchiveError):
+        _extract(src, dest)
+    assert not dest.exists() and not dest.with_suffix(".partial").exists()
+
+
+def test_encrypted_zip_raises(tmp_path):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.stl", b"data")
+    raw = bytearray(buf.getvalue())
+    # set the "encrypted" bit in both the local header (offset 6) and the central directory entry
+    raw[6] |= 1
+    cd = raw.rfind(b"PK\x01\x02")
+    raw[cd + 8] |= 1
+    src = tmp_path / "enc.zip"
+    src.write_bytes(bytes(raw))
+    with pytest.raises(ArchiveError, match="password"):
+        _extract(src, tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h").exists()
+
+
+def test_volume_role():
+    assert volume_role("a.zip") == "single"
+    assert volume_role("a.part1.rar") == "first" and volume_role("a.part01.rar") == "first"
+    assert volume_role("a.part2.rar") == "later" and volume_role("A.PART10.RAR") == "later"
+    assert volume_role("a.7z.001") == "first" and volume_role("a.7z.002") == "later"
+    assert volume_role("a.rar") == "single"
+
+
+def _sevenz(args: list[str], cwd: Path):
+    subprocess.run(["7zz", *args], cwd=cwd, check=True, capture_output=True)
+
+
+@needs_7z
+def test_7z_extracts(tmp_path):
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 300, "sub/b.stl": 200})
+    arc = tmp_path / "x.7z"
+    _sevenz(["a", str(arc), "."], src_dir)
+    dest = tmp_path / "cache" / "h"
+    res = _extract(arc, dest)
+    assert {m.member_path: m.size for m in res.members} == {"a.stl": 300, "sub/b.stl": 200}
+    assert (dest / "sub" / "b.stl").read_bytes() == (src_dir / "sub" / "b.stl").read_bytes()
+    assert not dest.with_suffix(".partial").exists()
+
+
+@needs_7z
+def test_7z_multivolume_opens_first_only(tmp_path):
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 3000, "b.stl": 2500})
+    arc = tmp_path / "vols" / "x.7z"
+    arc.parent.mkdir()
+    _sevenz(["a", "-v1k", "-mx0", str(arc), "."], src_dir)
+    vols = sorted(p.name for p in arc.parent.iterdir())
+    assert vols[0] == "x.7z.001" and len(vols) > 2
+    assert volume_role(vols[0]) == "first" and all(volume_role(v) == "later" for v in vols[1:])
+    dest = tmp_path / "cache" / "h"
+    res = _extract(arc.parent / vols[0], dest)
+    assert {m.member_path: m.size for m in res.members} == {"a.stl": 3000, "b.stl": 2500}
+    assert (dest / "a.stl").read_bytes() == (src_dir / "a.stl").read_bytes()
+
+
+@needs_7z
+def test_7z_encrypted_raises(tmp_path):
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 300})
+    arc = tmp_path / "x.7z"
+    _sevenz(["a", "-psecret", "-mhe=on", str(arc), "."], src_dir)
+    with pytest.raises(ArchiveError):
+        _extract(arc, tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h").exists() and not (tmp_path / "cache" / "h.partial").exists()
+
+
+@needs_7z
+def test_7z_corrupt_raises(tmp_path):
+    arc = tmp_path / "x.7z"
+    arc.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 40)
+    with pytest.raises(ArchiveError):
+        _extract(arc, tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h").exists() and not (tmp_path / "cache" / "h.partial").exists()
+
+
+@needs_7z
+def test_7z_too_large(tmp_path):
+    src_dir = make_tree(tmp_path / "in", {"a.stl": 3000})
+    arc = tmp_path / "x.7z"
+    _sevenz(["a", str(arc), "."], src_dir)
+    with pytest.raises(ArchiveTooLarge):
+        _extract(arc, tmp_path / "cache" / "h", max_bytes=100)
+    assert not (tmp_path / "cache" / "h").exists() and not (tmp_path / "cache" / "h.partial").exists()
+
+
+def test_missing_7zz_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr("haversack.archives.extract.SEVENZIP", "7zz-does-not-exist")
+    arc = tmp_path / "x.7z"
+    arc.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 40)
+    with pytest.raises(ArchiveError, match="7zz"):
+        _extract(arc, tmp_path / "cache" / "h")
+
+
+def test_7z_listing_safety(tmp_path, monkeypatch):
+    """Unsafe entries in a 7zz listing reject the archive; link entries are skipped (no 7zz needed)."""
+    from haversack.archives import extract
+
+    def fake_run(args, **kw):
+        listing = (
+            "Path = x.7z\nType = 7z\n\n----------\n"
+            "Path = ../evil.stl\nSize = 3\nFolder = -\nAttributes = A\n\n"
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=listing, stderr="")
+
+    monkeypatch.setattr(extract, "_run_7zz", fake_run)
+    with pytest.raises(ArchiveError, match="unsafe"):
+        _extract(tmp_path / "x.7z", tmp_path / "cache" / "h")
+    assert not (tmp_path / "cache" / "h").exists() and not (tmp_path / "cache" / "h.partial").exists()
+
+
+def test_parse_listing_flags_links():
+    from haversack.archives.extract import _parse_listing
+
+    text = (
+        "Path = x.7z\nType = 7z\n\n----------\n"
+        "Path = d\nFolder = +\nSize = 0\nAttributes = D drwxr-xr-x\n\n"
+        "Path = d/a.stl\nFolder = -\nSize = 5\nAttributes = A -rw-r--r--\n\n"
+        "Path = d/lnk\nFolder = -\nSize = 1\nAttributes = A lrwxrwxrwx\n\n"
+        "Path = d/hard\nFolder = -\nSize = 5\nHard Link = d/a.stl\n\n"
+        "Path = d/enc.stl\nFolder = -\nSize = 5\nEncrypted = +\n\n"
+    )
+    entries = _parse_listing(text)
+    assert [e.path for e in entries] == ["d", "d/a.stl", "d/lnk", "d/hard", "d/enc.stl"]
+    assert [e.is_dir for e in entries] == [True, False, False, False, False]
+    assert [e.is_link for e in entries] == [False, False, True, True, False]
+    assert [e.encrypted for e in entries] == [False, False, False, False, True]
+
+
+# ---------------------------------------------------------------- unpack_pending
+
+
+def _env(tmp_path, files, **cfg_kw):
+    src = tmp_path / "root"
+    src.mkdir(exist_ok=True)
+    for rel, content in files.items():
+        p = src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=src, kind="library", priority=50)],
+        leftover_patterns=["_cleanup/**"],
+        min_dup_size=0,
+        min_free_bytes=0,
+        **cfg_kw,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    sync_roots(session, cfg)
+    scan_root(session, cfg, "r")
+    return cfg, engine, session, src
+
+
+@pytest.fixture
+def env(tmp_path):
+    made = []
+
+    def make(files, **kw):
+        cfg, engine, session, src = _env(tmp_path, files, **kw)
+        made.append((engine, session))
+        return cfg, session, src
+
+    yield make
+    for engine, session in made:
+        session.close()
+        engine.dispose()
+
+
+def _zip_bytes(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _members(session):
+    return session.scalars(select(Location).where(Location.member_path.is_not(None)).order_by(Location.id)).all()
+
+
+def _cache_dirs(cfg):
+    d = cfg.data_dir / "cache" / "archives"
+    return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+
+def test_unpack_pending_creates_member_locations(env):
+    cfg, session, _src = env({"Heroes/a.zip": _zip_bytes({"one.stl": b"1" * 50, "dir/two.stl": b"2" * 60})})
+    arc = session.scalars(select(Location).where(Location.member_path.is_(None))).one()
+    stats = unpack_pending(session, cfg)
+    assert (stats.archives, stats.members, stats.failed) == (1, 2, 0)
+    session.refresh(arc)
+    assert arc.file_id is not None
+    digest = session.get(File, arc.file_id).hash
+    assert _cache_dirs(cfg) == [digest]
+    members = _members(session)
+    assert sorted(m.member_path for m in members) == ["dir/two.stl", "one.stl"]
+    for m in members:
+        assert (m.root_id, m.rel_path, m.archive_location_id) == (arc.root_id, "Heroes/a.zip", arc.id)
+        assert m.kind == "mesh" and m.ext == "stl" and not m.missing
+    # members are hashed by the regular hasher, read from the cache
+    hash_pending(session, cfg, mode="all")
+    session.expire_all()
+    assert all(m.file_id is not None for m in _members(session))
+    assert unpack_pending(session, cfg).archives == 0
+    assert len(_members(session)) == 2 and _cache_dirs(cfg) == [digest]
+
+
+def test_members_inherit_leftover_and_priority(env):
+    cfg, session, _src = env({"_cleanup/a.zip": _zip_bytes({"one.stl": b"1" * 50}), "b.zip": _zip_bytes({"two.stl": b"2" * 50})})
+    for loc in session.scalars(select(Location)):
+        loc.priority = 77 if loc.rel_path == "b.zip" else 12
+    session.commit()
+    unpack_pending(session, cfg)
+    got = {m.rel_path: (m.is_leftover, m.priority) for m in _members(session)}
+    assert got == {"_cleanup/a.zip": (True, 12), "b.zip": (False, 77)}
+
+
+def test_same_hash_archive_extracted_once(env, monkeypatch):
+    data = _zip_bytes({"one.stl": b"1" * 50, "two.stl": b"2" * 50})
+    cfg, session, _src = env({"a/x.zip": data, "b/y.zip": data})
+    calls = []
+    from haversack.archives import unpack as unpack_mod
+
+    real = unpack_mod.extract_archive
+    monkeypatch.setattr(unpack_mod, "extract_archive", lambda *a, **k: calls.append(a) or real(*a, **k))
+    stats = unpack_pending(session, cfg)
+    assert len(calls) == 1 and stats.archives == 1
+    assert len(_cache_dirs(cfg)) == 1
+    by_rel = {}
+    for m in _members(session):
+        by_rel.setdefault(m.rel_path, []).append(m.member_path)
+    assert {k: sorted(v) for k, v in by_rel.items()} == {"a/x.zip": ["one.stl", "two.stl"], "b/y.zip": ["one.stl", "two.stl"]}
+
+
+def test_nested_archive_one_level(env):
+    innermost = _zip_bytes({"deep.stl": b"d" * 40})
+    middle = _zip_bytes({"mid.stl": b"m" * 40, "inner.zip": innermost})
+    outer = _zip_bytes({"top.stl": b"t" * 40, "pack/middle.zip": middle})
+    cfg, session, _src = env({"o.zip": outer})
+    stats = unpack_pending(session, cfg)
+    assert stats.failed == 0
+    got = {m.member_path: m for m in _members(session)}
+    assert set(got) == {"top.stl", "pack/middle.zip", "pack/middle.zip/mid.stl", "pack/middle.zip/inner.zip"}
+    assert len(_cache_dirs(cfg)) == 2  # outer and middle; the innermost is recorded, not unpacked
+    middle_loc = got["pack/middle.zip"]
+    assert got["pack/middle.zip/mid.stl"].archive_location_id == middle_loc.id
+    assert got["pack/middle.zip/inner.zip"].kind == "archive"
+    assert not any(m.member_path.startswith("pack/middle.zip/inner.zip/") for m in got.values())
+    # a second run (and the hasher) leave it at one level
+    unpack_pending(session, cfg)
+    hash_pending(session, cfg, mode="all")
+    assert len(_cache_dirs(cfg)) == 2
+    assert not any("deep.stl" in m.member_path for m in _members(session))
+    mid_member = session.scalars(select(Location).where(Location.member_path == "pack/middle.zip/mid.stl")).one()
+    assert mid_member.file_id is not None and mid_member.error is None
+
+
+def test_bad_archive_recorded_and_job_continues(env):
+    cfg, session, _src = env({"a_bad.zip": b"PK\x03\x04 junk", "b_good.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    stats = unpack_pending(session, cfg)
+    assert (stats.archives, stats.failed) == (1, 1)
+    bad = session.scalars(select(Location).where(Location.rel_path == "a_bad.zip")).one()
+    assert bad.error and bad.error.startswith("unpack:")
+    assert [m.rel_path for m in _members(session)] == ["b_good.zip"]
+    assert unpack_pending(session, cfg).failed == 0  # recorded failures are not retried every run
+
+
+def test_too_large_archive_marked_failed(env):
+    cfg, session, _src = env({"a.zip": _zip_bytes({"one.stl": b"1" * 500})}, max_unpack_bytes=100)
+    stats = unpack_pending(session, cfg)
+    assert stats.failed == 1 and stats.archives == 0
+    assert "too large" in session.scalars(select(Location)).one().error.lower()
+    assert _cache_dirs(cfg) == []
+
+
+def test_later_volumes_covered_not_extracted(env):
+    cfg, session, _src = env({"set.part2.rar": b"Rar!" + b"\x00" * 20, "set.part3.rar": b"Rar!" + b"\x00" * 20})
+    stats = unpack_pending(session, cfg)
+    assert (stats.archives, stats.failed, stats.covered) == (0, 0, 2)
+    assert all(loc.error is None for loc in session.scalars(select(Location)))
+
+
+def test_changed_archive_marks_old_members_missing(env, tmp_path):
+    cfg, session, src = env({"a.zip": _zip_bytes({"one.stl": b"1" * 50})})
+    unpack_pending(session, cfg)
+    (src / "a.zip").write_bytes(_zip_bytes({"two.stl": b"2" * 50}))
+    os.utime(src / "a.zip", ns=(1, (src / "a.zip").stat().st_mtime_ns + 10**10))
+    scan_root(session, cfg, "r")
+    unpack_pending(session, cfg)
+    state = {m.member_path: m.missing for m in _members(session)}
+    assert state == {"one.stl": True, "two.stl": False}
+
+
+def _snapshot(base):
+    return {
+        p.relative_to(base).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in base.rglob("*") if p.is_file()
+    }
+
+
+def test_sources_untouched(env):
+    inner = _zip_bytes({"deep.stl": b"d" * 40})
+    cfg, session, src = env({
+        "a.zip": _zip_bytes({"one.stl": b"1" * 50, "n.zip": inner}),
+        "bad.zip": b"PK\x03\x04 junk",
+        "plain/x.stl": b"x" * 10,
+    })
+    before = _snapshot(src)
+    dirs_before = sorted(p.relative_to(src).as_posix() for p in src.rglob("*"))
+    unpack_pending(session, cfg)
+    hash_pending(session, cfg, mode="all")
+    assert _snapshot(src) == before
+    assert sorted(p.relative_to(src).as_posix() for p in src.rglob("*")) == dirs_before
+    assert not any(p.suffix == ".partial" for p in (cfg.data_dir / "cache" / "archives").iterdir())
+
+
+def test_scan_job_chains_unpack_then_hash(tmp_path):
+    from haversack.db.models import Job
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    src = tmp_path / "src"
+    (src / "d").mkdir(parents=True)
+    (src / "d" / "a.zip").write_bytes(_zip_bytes({"one.stl": b"1" * 50, "two.stl": b"2" * 50}))
+    (src / "d" / "plain.stl").write_bytes(b"p" * 50)
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=src, kind="library", priority=50)],
+        leftover_patterns=[], min_dup_size=0, min_free_bytes=0,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    try:
+        enqueue(session, "scan", {"root": "r"})
+        run_worker(cfg, once=True)
+        jobs = session.scalars(select(Job).order_by(Job.id)).all()
+        assert [j.kind for j in jobs] == ["scan", "unpack", "hash"] and {j.status for j in jobs} == {"done"}
+        assert jobs[1].progress["archives"] == 1 and jobs[1].progress["members"] == 2
+        members = _members(session)
+        assert len(members) == 2 and all(m.quick_fp is not None for m in members)  # fingerprinted from the cache
+        # a rescan with nothing new does not queue another unpack
+        enqueue(session, "scan", {"root": "r"})
+        run_worker(cfg, once=True)
+        assert [j.kind for j in session.scalars(select(Job).order_by(Job.id))].count("unpack") == 1
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_config_unpack_limits(tmp_path):
+    from haversack.config import load_config
+
+    f = tmp_path / "haversack.toml"
+    f.write_text('data_dir = "data"\n', encoding="utf-8")
+    cfg = load_config(f)
+    assert (cfg.max_unpack_bytes, cfg.min_free_bytes) == (20 * 1024**3, 10 * 1024**3)
+    f.write_text('data_dir = "data"\nmax_unpack_bytes = 5\nmin_free_bytes = 7\n', encoding="utf-8")
+    cfg = load_config(f)
+    assert (cfg.max_unpack_bytes, cfg.min_free_bytes) == (5, 7)

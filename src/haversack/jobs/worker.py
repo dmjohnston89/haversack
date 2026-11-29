@@ -11,6 +11,7 @@ from time import monotonic
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from haversack.archives.unpack import unpack_pending
 from haversack.config import Config
 from haversack.db.engine import init_db, session_factory
 from haversack.db.models import Job
@@ -27,7 +28,15 @@ Handler = Callable[[Session, Config, dict, Callable[[dict], None]], dict]
 def _scan(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
     sync_roots(session, config)
     stats = scan_root(session, config, payload["root"], progress=lambda s: progress(dataclasses.asdict(s)))
+    if stats.archives_touched:
+        enqueue(session, "unpack", {})
     enqueue(session, "hash", {"mode": "candidates"})
+    return dataclasses.asdict(stats)
+
+
+def _unpack(session: Session, config: Config, payload: dict, progress: Callable[[dict], None]) -> dict:
+    stats = unpack_pending(session, config, progress=lambda s: progress(dataclasses.asdict(s)))
+    enqueue(session, "hash", {"mode": "candidates"})  # hash the new member Locations
     return dataclasses.asdict(stats)
 
 
@@ -38,7 +47,7 @@ def _hash(session: Session, config: Config, payload: dict, progress: Callable[[d
     return dataclasses.asdict(stats)
 
 
-JOB_HANDLERS: dict[str, Handler] = {"scan": _scan, "hash": _hash}
+JOB_HANDLERS: dict[str, Handler] = {"scan": _scan, "hash": _hash, "unpack": _unpack}
 
 
 def _lower_priority() -> None:

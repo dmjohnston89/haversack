@@ -12,6 +12,19 @@ RUN npm run build
 # Stage 2: Python runtime.
 FROM python:3.12-slim AS runtime
 
+# 7-Zip (`7zz`) unpacks 7z and rar archives (and multi-part sets). The build fails unless it can read Rar:
+# Debian's `7zip` leaves out the unRAR-licensed codec when it is built without it, in which case the
+# non-free `7zip-rar` package supplies it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends 7zip \
+    && if ! 7zz i | grep -q Rar; then \
+        sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+        && apt-get update \
+        && apt-get install -y --no-install-recommends 7zip-rar; \
+    fi \
+    && 7zz i | grep -q Rar \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=ghcr.io/astral-sh/uv:0.11.15 /uv /uvx /bin/
 
 ENV UV_LINK_MODE=copy \

@@ -25,6 +25,7 @@ class ScanStats:
     unchanged: int = 0
     missing: int = 0
     errors: int = 0
+    archives_touched: int = 0  # new or changed archive files; the worker queues an unpack job
 
 
 def sync_roots(session: Session, config: Config) -> None:
@@ -108,13 +109,19 @@ def scan_root(
     # Reconciled rows wait here until the commit point, so no write transaction stays open while walking.
     new_rows: list[Location] = []
     updates: list[dict] = []
+    changed_archive_ids: list[int] = []  # their unpacked members are stale until the next unpack
 
     def write_pending() -> None:
         session.add_all(new_rows)
         if updates:
             session.execute(update(Location), updates)  # executemany, by primary key
+        if changed_archive_ids:
+            session.execute(
+                update(Location).where(Location.archive_location_id.in_(changed_archive_ids)).values(missing=True)
+            )
         new_rows.clear()
         updates.clear()
+        changed_archive_ids.clear()
 
     status = "failed"
     try:
@@ -132,6 +139,7 @@ def scan_root(
                     priority=prio, first_seen=started, last_seen=started, missing=False,
                 ))
                 stats.new += 1
+                stats.archives_touched += kind == "archive"
             else:
                 lid, size, mtime, _missing, old_prio, old_left = row
                 seen_ids.add(lid)
@@ -144,6 +152,9 @@ def scan_root(
                         quick_fp=None, file_id=None, error=None,
                     )
                     stats.changed += 1
+                    if kind == "archive":
+                        stats.archives_touched += 1
+                        changed_archive_ids.append(lid)
                 if old_prio != prio:
                     values["priority"] = prio
                 if old_left != leftover:

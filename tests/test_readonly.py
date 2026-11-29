@@ -220,6 +220,7 @@ def test_only_open_ro_used():
 
 
 WRITER_ALLOWLIST = {
+    "archives/extract.py",  # unpacks archives into data_dir/cache/archives (the only archive writer)
     "consolidate/writer.py",  # the only module that writes to the consolidation target
     "consolidate/planner.py",  # plan CSV and summary under data_dir/consolidate
     "consolidate/verifier.py",  # verification reports under data_dir/consolidate (Task 5)

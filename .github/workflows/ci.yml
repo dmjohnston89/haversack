@@ -19,6 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install 7-Zip (the archive tests need 7zz)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y 7zip
+          7zz i | head -n 30
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run pytest -q

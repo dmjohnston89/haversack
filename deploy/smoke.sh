@@ -106,6 +106,13 @@ fi
 
 check_eq "container user is uid 1000" 1000 "$(docker exec "$WEB" id -u)"
 
+# Archive unpacking needs 7zz able to read RAR.
+if docker exec "$WEB" 7zz i 2>/dev/null | grep -q Rar; then
+    pass "7zz lists the Rar format"
+else
+    fail "7zz lists the Rar format"
+fi
+
 # Worker against the same (now initialised) volume.
 if timeout 120 docker run --name "$WORKER" "${MOUNTS[@]}" "$IMAGE" haversack worker --once >/dev/null 2>&1; then
     pass "haversack worker --once exits 0"

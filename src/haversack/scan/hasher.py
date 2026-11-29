@@ -7,7 +7,8 @@ Phase 3 (`mode="all"`) full-hashes the rest.
 Source reads happen with no write transaction open: results are collected in memory and
 applied together, then committed in batches, so an interrupted run resumes where it stopped
 and other writers (API, worker, scans) are never blocked by slow source I/O.
-Source files are read only through `quick_fp` / `full_hash` (both use `open_ro`).
+Source files are read only through `quick_fp` / `full_hash` (both use `open_ro`). Archive members
+(`member_path` set) are read the same way from `<data_dir>/cache/archives/<archive hash>/`.
 """
 
 from collections.abc import Callable, Iterator
@@ -18,6 +19,7 @@ from typing import Literal
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from haversack.archives.paths import member_cache_path
 from haversack.config import Config
 from haversack.db.models import File, Location, SourceRoot
 from haversack.scan.hashing import CHUNK, full_hash, quick_fp
@@ -37,10 +39,9 @@ class HashStats:
 
 
 def _eligible(*extra):
-    """Non-missing, non-member, non-empty Locations on enabled roots."""
+    """Non-missing, non-empty Locations (archive members included) on enabled roots."""
     return and_(
         Location.missing.is_(False),
-        Location.member_path.is_(None),
         Location.size > 0,
         SourceRoot.enabled.is_(True),
         *extra,
@@ -125,6 +126,11 @@ def hash_pending(
         for loc_id in ids:
             loc = session.get(Location, loc_id)
             if loc is None:
+                continue
+            if loc.member_path is not None:  # archive member: read from its unpacked copy in the cache
+                cached = member_cache_path(session, config, loc)
+                if cached is not None:
+                    yield loc, cached
                 continue
             root_path = root_paths.get(loc.root_id)
             if root_path is None:  # root added after this run started; next run picks it up
