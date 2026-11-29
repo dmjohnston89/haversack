@@ -196,7 +196,7 @@ def _unpack_one(
                 Location.missing.is_(False),
                 _RETRY_OK,
             )
-            .order_by(Location.id)
+            .order_by(Location.member_path, Location.id)
         ).all()
         for child in children:
             child_path = member_cache_path(session, config, child)
@@ -239,7 +239,9 @@ def unpack_pending(
             SourceRoot.enabled.is_(True),
             _RETRY_OK,
         )
-        .order_by(Location.id)
+        # Path order, not insertion order: ids follow the scanner's walk, which is name-sorted on
+        # NTFS but unordered on ext4, so runs (and tests) behave the same on every platform.
+        .order_by(Location.root_id, Location.rel_path, Location.id)
     ).all()
     ids = [lid for lid, kind, rel in rows if _unpack_role(kind, rel.rsplit("/", 1)[-1]) is not None]
     for loc_id in ids:

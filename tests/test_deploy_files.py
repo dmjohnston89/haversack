@@ -109,8 +109,9 @@ def test_image_installs_7zip_with_rar5_codec():
     assert '"$HAVERSACK_7Z_BIN" i' in smoke and RAR5_CODEC_CHECK in smoke and "grep -q Rar" not in smoke
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "apt-get install -y 7zip" in ci
-    assert "          7zz i\n" in ci and "head -n 30" not in ci
-    assert "command -v 7zz" in ci  # the 7z tests must run, not skip
+    assert '"$bin" i' in ci and "head -n 30" not in ci
+    # the 7z tests must run, not skip: CI finds the runner's binary and points the app at it
+    assert "command -v 7zz || command -v 7z" in ci and "HAVERSACK_7Z_BIN=$bin" in ci
 
 
 def test_image_sets_utf8_locale():
