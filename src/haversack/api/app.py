@@ -36,6 +36,7 @@ def create_app(config: Config) -> FastAPI:
 
     app = FastAPI(title="Haversack", version=__version__, lifespan=lifespan)
     app.state.config = config
+    app.state.mode = "lan"  # Task 3 adds the mode argument; lan keeps localhost-only owner behaviour
     app.include_router(router)
 
     dist = _frontend_dist()

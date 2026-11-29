@@ -86,3 +86,8 @@ class FolderPairOut(BaseModel):
     b: str
     groups: int
     wasted_bytes: int
+
+
+class MeOut(BaseModel):
+    email: str | None
+    role: str
