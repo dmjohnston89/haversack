@@ -43,22 +43,33 @@ docker run -d --name "$WEB" \
     -p 127.0.0.1:0:8080 -p 127.0.0.1:0:8081 \
     "$IMAGE" >/dev/null
 
-TUNNEL_PORT="$(docker port "$WEB" 8080/tcp | head -n1 | sed 's/.*://')"
-LAN_PORT="$(docker port "$WEB" 8081/tcp | head -n1 | sed 's/.*://')"
+abort_with_logs() {
+    fail "$1"
+    docker logs "$WEB" 2>&1 | tail -n 50 || true
+    echo "Smoke test FAILED ($FAILS failing check(s))"
+    exit 1
+}
+
+if [ "$(docker inspect -f '{{.State.Running}}' "$WEB" 2>/dev/null || true)" != "true" ]; then
+    abort_with_logs "web container is running after start"
+fi
+TUNNEL_PORT="$(docker port "$WEB" 8080/tcp 2>/dev/null | head -n1 | sed 's/.*://' || true)"
+LAN_PORT="$(docker port "$WEB" 8081/tcp 2>/dev/null | head -n1 | sed 's/.*://' || true)"
+if [ -z "$TUNNEL_PORT" ] || [ -z "$LAN_PORT" ]; then
+    abort_with_logs "published ports could be looked up"
+fi
 TUNNEL="http://127.0.0.1:$TUNNEL_PORT"
 LAN="http://127.0.0.1:$LAN_PORT"
 
 healthy=0
-for _ in $(seq 1 60); do
+DEADLINE=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$DEADLINE" ]; do
     if [ "$(http_code "$TUNNEL/api/health")" = "200" ]; then healthy=1; break; fi
-    if [ "$(docker inspect -f '{{.State.Running}}' "$WEB")" != "true" ]; then break; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$WEB" 2>/dev/null || true)" != "true" ]; then break; fi
     sleep 1
 done
 if [ "$healthy" != 1 ]; then
-    fail "web became healthy within 60s"
-    docker logs "$WEB" 2>&1 | tail -n 50 || true
-    echo "Smoke test FAILED ($FAILS failing check(s))"
-    exit 1
+    abort_with_logs "web became healthy within 60s"
 fi
 pass "web became healthy within 60s"
 
@@ -68,7 +79,8 @@ check_eq "tunnel port /api/roots with forged email header -> 401" 401 \
     "$(http_code -H 'Cf-Access-Authenticated-User-Email: owner@example.com' "$TUNNEL/api/roots")"
 check_eq "LAN port /api/roots -> 200" 200 "$(http_code "$LAN/api/roots")"
 check_eq "LAN port / -> 200" 200 "$(http_code "$LAN/")"
-if curl -s --max-time 5 "$LAN/" | grep -q '<div id="root">'; then
+LAN_BODY="$(curl -s --max-time 5 "$LAN/" || true)"
+if grep -q '<div id="root">' <<< "$LAN_BODY"; then
     pass "LAN port / serves the frontend"
 else
     fail "LAN port / serves the frontend (no <div id=\"root\"> found)"
@@ -89,7 +101,7 @@ fi
 check_eq "container user is uid 1000" 1000 "$(docker exec "$WEB" id -u)"
 
 # Worker against the same (now initialised) volume.
-if docker run --name "$WORKER" "${MOUNTS[@]}" "$IMAGE" haversack worker --once >/dev/null 2>&1; then
+if timeout 120 docker run --name "$WORKER" "${MOUNTS[@]}" "$IMAGE" haversack worker --once >/dev/null 2>&1; then
     pass "haversack worker --once exits 0"
 else
     fail "haversack worker --once exits 0"
@@ -115,6 +127,8 @@ check_eq "tunnel port refuses connections after stop" 000 "$(http_code "$TUNNEL/
 check_eq "LAN port refuses connections after stop" 000 "$(http_code "$LAN/api/health")"
 
 if [ "$FAILS" -ne 0 ]; then
+    echo "--- web container logs ---"
+    docker logs "$WEB" 2>&1 | tail -n 100 || true
     echo "Smoke test FAILED ($FAILS failing check(s))"
     exit 1
 fi
