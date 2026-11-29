@@ -115,6 +115,104 @@ match = 'regex'
 value = '\d+mm'
 role = 'noise'
 
+[[rule]]
+kind = "noise_token"
+name = "noise-lycheeslicer"
+match = 'literal'
+value = 'LycheeSlicer'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-lychee-slicer"
+match = 'literal'
+value = 'Lychee Slicer'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-3mf"
+match = 'literal'
+value = '3MF'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-3mf-file"
+match = 'literal'
+value = '3MF File'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-3mf-files"
+match = 'literal'
+value = '3MF Files'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-stl-file"
+match = 'literal'
+value = 'STL File'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-print-ready"
+match = 'literal'
+value = 'Print Ready'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-no-support"
+match = 'literal'
+value = 'No Support'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-no-dash-support"
+match = 'literal'
+value = 'No-Support'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-nosupport"
+match = 'literal'
+value = 'NoSupport'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-presupport"
+match = 'literal'
+value = 'Presupport'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-pre-support"
+match = 'literal'
+value = 'Pre-support'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-pre-space-support"
+match = 'literal'
+value = 'Pre support'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-presupports"
+match = 'literal'
+value = 'Presupports'
+role = 'noise'
+
 # --- bucket tokens: generic grouping folders, not model names ---
 [[rule]]
 kind = "noise_token"
@@ -213,6 +311,62 @@ facet = 'support'
 match = 'literal'
 value = 'nosupports'
 result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-no-support"
+facet = 'support'
+match = 'literal'
+value = 'no support'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-no-dash-support"
+facet = 'support'
+match = 'literal'
+value = 'no-support'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-nosupport"
+facet = 'support'
+match = 'literal'
+value = 'nosupport'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-presupport"
+facet = 'support'
+match = 'literal'
+value = 'presupport'
+result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-pre-support"
+facet = 'support'
+match = 'literal'
+value = 'pre-support'
+result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-pre-space-support"
+facet = 'support'
+match = 'literal'
+value = 'pre support'
+result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-presupports"
+facet = 'support'
+match = 'literal'
+value = 'presupports'
+result = 'presupported'
 
 [[rule]]
 kind = "variant_token"
@@ -338,6 +492,36 @@ kind = "part_token"
 name = "part-wings"
 token = 'Wings'
 part = 'wings'
+
+[[rule]]
+kind = "part_token"
+name = "part-left"
+token = 'Left'
+part = 'left'
+
+[[rule]]
+kind = "part_token"
+name = "part-right"
+token = 'Right'
+part = 'right'
+
+[[rule]]
+kind = "part_token"
+name = "part-leg"
+token = 'Leg'
+part = 'leg'
+
+[[rule]]
+kind = "part_token"
+name = "part-joint"
+token = 'Joint'
+part = 'joint'
+
+[[rule]]
+kind = "part_token"
+name = "part-joints"
+token = 'Joints'
+part = 'joints'
 
 # --- normalize rules (spec 8.3 step 1) ---
 [[rule]]

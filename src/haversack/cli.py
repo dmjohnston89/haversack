@@ -236,6 +236,49 @@ def inbox_stats_cmd(
         typer.echo(_table(["fixed_field", "models"], [[k, v] for k, v in s.fixed_by_field.items()]))
 
 
+@inbox_app.command("reset")
+def inbox_reset_cmd(
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Delete all candidate models and queue a full regroup; refuses once anything was reviewed."""
+    from sqlalchemy import delete, func, select
+
+    from haversack.db.models import Correction, InboxBatch, Model, Suggestion, Variant, VariantFile
+    from haversack.jobs.queue import enqueue
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            reviewed = session.scalar(select(func.count()).select_from(Model).where(Model.status != "candidate"))
+            corrections = session.scalar(select(func.count()).select_from(Correction))
+            batches = session.scalar(select(func.count()).select_from(InboxBatch))
+            if reviewed or corrections or batches:
+                typer.echo(
+                    f"Refusing to reset: the inbox has been reviewed ({reviewed} accepted or ignored model(s), "
+                    f"{corrections} correction(s), {batches} action batch(es)). Nothing was changed.",
+                    err=True,
+                )
+                raise typer.Exit(1)
+            try:
+                path = backup_db(cfg)
+            except (FileNotFoundError, FileExistsError) as exc:
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(1) from None
+            typer.echo(f"Backup: {path}")
+            candidates = select(Model.id).where(Model.status == "candidate")
+            variants = select(Variant.id).where(Variant.model_id.in_(candidates))
+            session.execute(delete(Suggestion).where(Suggestion.model_id.in_(candidates)))
+            session.execute(delete(VariantFile).where(VariantFile.variant_id.in_(variants)))
+            session.execute(delete(Variant).where(Variant.model_id.in_(candidates)))
+            removed = session.execute(delete(Model).where(Model.status == "candidate")).rowcount
+            session.commit()
+            enqueue(session, "group", {})
+            typer.echo(f"Deleted {removed} candidate model(s); queued a full group job.")
+    finally:
+        engine.dispose()
+
+
 @reference_app.command("import")
 def reference_import(
     src: Path = typer.Argument(..., help="Folder containing inventory.csv (and dups.json)."),

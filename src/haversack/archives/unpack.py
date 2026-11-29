@@ -23,6 +23,7 @@ from haversack.config import Config
 from haversack.db.models import File, Location, SourceRoot
 from haversack.kinds import kind_for_ext
 from haversack.scan.hashing import full_hash
+from haversack.sources.readonly import is_junk
 
 logger = logging.getLogger("haversack.unpack")
 
@@ -105,7 +106,11 @@ def _sync_members(session: Session, stats: UnpackStats, loc: Location, infos: li
     now = datetime.now(timezone.utc)
     seen: set[str] = set()
     changed_archives: list[int] = []
+    kept = 0
     for info in infos:
+        if is_junk(info.member_path):  # __MACOSX, ._x, .DS_Store ...: never indexed, like loose junk
+            continue
+        kept += 1
         member_path = prefix + info.member_path
         seen.add(member_path)
         ext = PurePosixPath(info.member_path).suffix.lstrip(".").lower()
@@ -132,7 +137,19 @@ def _sync_members(session: Session, stats: UnpackStats, loc: Location, infos: li
             changed_archives.append(row.id)
     session.flush()
     _mark_missing(session, changed_archives)
-    stats.members += len(infos)
+    stats.members += kept
+
+
+def _retire_junk_members(session: Session, loc: Location) -> None:
+    """Mark junk member rows of `loc` missing (older runs indexed them), with anything nested in them."""
+    prefix = f"{loc.member_path}/" if loc.member_path is not None else ""
+    rows = session.scalars(
+        select(Location).where(Location.archive_location_id == loc.id, Location.missing.is_(False))
+    ).all()
+    junk = [r for r in rows if is_junk((r.member_path or "")[len(prefix):])]
+    for r in junk:
+        r.missing = True
+    _mark_missing(session, [r.id for r in junk])
 
 
 def _has_members(session: Session, loc: Location) -> bool:
@@ -174,6 +191,7 @@ def _unpack_one(
                 stats.bytes_written += extracted.bytes_written
                 stats.skipped += len(extracted.skipped)
         else:  # already unpacked: just keep inherited attributes current
+            _retire_junk_members(session, loc)
             session.execute(
                 update(Location)
                 .where(Location.archive_location_id == loc.id)

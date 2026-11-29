@@ -633,3 +633,69 @@ def test_group_pauses_between_batches(env, monkeypatch):
     monkeypatch.setattr(group_mod, "sleep", pauses.append)
     assert env.group().candidates_new == 3
     assert pauses == [group_mod.BATCH_PAUSE_SECONDS] * 2 and group_mod.BATCH_PAUSE_SECONDS >= 0.1
+
+
+def test_junk_archive_members_not_grouped(env):
+    env.add({"Ogre.zip": _zip_bytes({
+        "__MACOSX/Ogre/._ogre.stl": b"j" * 20, "Ogre/._ogre.stl": b"k" * 20, "Ogre/ogre.stl": b"o" * 50,
+    })}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Ogre"
+    (vf,) = env.vfiles(model)
+    assert env.session.get(Location, vf.location_id).member_path == "Ogre/ogre.stl"
+
+
+def test_group_ignores_junk_locations_already_indexed(env):
+    env.add({"Ogre.zip": _zip_bytes({"Ogre/ogre.stl": b"o" * 50})}).index()
+    arc = env.session.scalars(select(Location).where(Location.member_path.is_(None))).one()
+    good = env.session.scalars(select(Location).where(Location.member_path.is_not(None))).one()
+    env.session.add(Location(
+        root_id=arc.root_id, rel_path=arc.rel_path, member_path="__MACOSX/Ogre/._ogre.stl",
+        archive_location_id=arc.id, size=20, mtime_ns=0, ext="stl", kind="mesh", missing=False,
+        file_id=good.file_id, priority=arc.priority + 1,
+    ))
+    env.session.commit()
+    env.group()
+    (model,) = env.models()
+    (vf,) = env.vfiles(model)
+    assert vf.location_id == good.id
+
+
+def test_left_right_folders_are_parts(env):
+    env.add({"Goose/LEFT/l.stl": 100, "Goose/RIGHT/r.stl": 110, "Goose/goose.stl": 120}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Goose"
+    assert {vf.part for vf in env.vfiles(model)} == {"Left", "Right", None}
+
+
+def test_no_support_folder_sets_unsupported(env):
+    env.add({"Dragon/No Support/d.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Dragon"
+    assert [v.support for v in env.variants(model)] == ["unsupported"]
+
+
+def test_presupport_folder_sets_presupported(env):
+    env.add({"Dragon/Presupport/d.stl": 100}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Dragon"
+    assert [v.support for v in env.variants(model)] == ["presupported"]
+
+
+def test_leading_noise_phrase_dropped_from_name(env):
+    env.add({"3MF File - Porch Goose/goose.3mf": 100}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Porch Goose"
+    assert model.scope_key == "imp||porch goose"
+
+
+def test_new_noise_folders_never_name_a_model(env):
+    env.add({"Dragon/Print Ready/Lychee Slicer/3MF Files/d.3mf": 100, "Dragon/STL File/d.stl": 90}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Dragon"

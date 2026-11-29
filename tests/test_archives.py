@@ -1115,3 +1115,33 @@ def test_four_digit_split_first_volume_does_not_loop(tmp_path):
     finally:
         session.close()
         engine.dispose()
+
+
+# ---------------------------------------------------------------- junk members
+
+
+def test_junk_members_are_never_indexed(env):
+    cfg, session, _src = env({"a.zip": _zip_bytes({
+        "__MACOSX/Ogre/._ogre.stl": b"j" * 20, "Ogre/._ogre.stl": b"k" * 20, "Ogre/ogre.stl": b"o" * 50,
+        "Ogre/.DS_Store": b"d" * 10,
+    })})
+    stats = unpack_pending(session, cfg)
+    assert [m.member_path for m in _members(session)] == ["Ogre/ogre.stl"]
+    assert stats.members == 1
+
+
+def test_existing_junk_members_retired_on_next_unpack(env):
+    cfg, session, _src = env({"a.zip": _zip_bytes({"Ogre/ogre.stl": b"o" * 50})})
+    unpack_pending(session, cfg)
+    arc = session.scalars(select(Location).where(Location.member_path.is_(None))).one()
+    old = Location(
+        root_id=arc.root_id, rel_path=arc.rel_path, member_path="__MACOSX/Ogre/._ogre.stl",
+        archive_location_id=arc.id, size=20, mtime_ns=0, ext="stl", kind="mesh", missing=False,
+    )
+    session.add(old)
+    session.commit()
+    unpack_pending(session, cfg)
+    session.refresh(old)
+    assert old.missing
+    live = [m.member_path for m in _members(session) if not m.missing]
+    assert live == ["Ogre/ogre.stl"]
