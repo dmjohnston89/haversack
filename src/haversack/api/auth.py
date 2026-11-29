@@ -31,17 +31,19 @@ class Identity:
 class AccessVerifier:
     def __init__(self, access: AccessConfig, jwks_client: jwt.PyJWKClient | None = None) -> None:
         self._access = access
-        self._jwks = jwks_client or jwt.PyJWKClient(access.certs_url, cache_keys=True, lifespan=3600)
+        self._jwks = jwks_client or jwt.PyJWKClient(access.certs_url, lifespan=3600, timeout=5)
 
     def verify(self, token: str) -> str:
         """Return the lowercased email of a valid Access token, else raise AuthError or AuthUnavailable."""
         try:
             key = self._jwks.get_signing_key_from_jwt(token).key
+        except (jwt.PyJWKClientConnectionError, jwt.PyJWKSetError):
+            raise AuthUnavailable("could not fetch signing keys") from None
         except jwt.PyJWKClientError as exc:
             if _NO_KEY_MARKER in str(exc):
                 raise AuthError("unknown signing key") from None
             raise AuthUnavailable("could not fetch signing keys") from None
-        except jwt.DecodeError:
+        except jwt.PyJWTError:
             raise AuthError("malformed token") from None
         except (urllib.error.URLError, OSError):
             raise AuthUnavailable("could not fetch signing keys") from None

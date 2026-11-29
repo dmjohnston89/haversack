@@ -197,3 +197,67 @@ def test_lan_mode_owner(tmp_path):
     with TestClient(app) as c:
         assert c.get("/api/me").json() == {"email": None, "role": "owner"}
         assert c.get("/api/roots").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (jwt.PyJWKClientConnectionError("boom"), 503),
+        (jwt.PyJWKSetError("The JWK Set did not contain any keys"), 503),
+        (jwt.PyJWKClientError("something else"), 503),
+        (jwt.PyJWKClientError('Unable to find a signing key that matches: "k1"'), 401),
+        (jwt.InvalidTokenError("bad header"), 401),
+        (jwt.DecodeError("bad token"), 401),
+    ],
+    ids=["connection", "empty-set", "other-client-error", "unknown-kid", "invalid-token", "decode"],
+)
+def test_jwks_error_classification(tmp_path, error, status):
+    with TestClient(build(tmp_path, FakeJwks(error=error))) as c:
+        assert c.get("/api/me", headers=hdr()).status_code == status
+
+
+def test_non_string_kid_header_401(tmp_path):
+    def b64(d):
+        return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+
+    token = f"{b64({'alg': 'RS256', 'kid': [1]})}.{b64({'email': 'owner@example.com'})}.AAAA"
+    real = jwt.PyJWKClient("https://team.cloudflareaccess.com/cdn-cgi/access/certs")
+    app = build(tmp_path)
+    app.state.verifier = AccessVerifier(ACCESS, jwks_client=real)
+    with TestClient(app) as c:
+        assert c.get("/api/me", headers={HEADER: token}).status_code == 401
+
+
+def test_expiry_leeway_accepts_recent_expiry(client):
+    assert client.get("/api/me", headers=hdr(exp=int(time.time()) - 10)).status_code == 200
+
+
+def test_missing_iat_401(client):
+    assert client.get("/api/me", headers=hdr(iat=None)).status_code == 401
+
+
+def test_algorithm_pinned_to_rs256(monkeypatch):
+    seen = {}
+    real_decode = jwt.decode
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real_decode(*args, **kwargs)
+
+    monkeypatch.setattr("haversack.api.auth.jwt.decode", spy)
+    AccessVerifier(ACCESS, jwks_client=FakeJwks()).verify(make_token())
+    assert seen["algorithms"] == ["RS256"]
+
+
+def test_api_router_is_only_api_router(tmp_path):
+    app = build(tmp_path)
+    covered = {id(r) for r in api_router.routes}
+    flat = []
+    for r in app.routes:
+        inner = getattr(r, "original_router", None)
+        flat.extend(inner.routes if inner is not None else [r])
+    api = [r for r in flat if isinstance(r, APIRoute) and r.path.startswith("/api/")]
+    assert api
+    assert all(id(r) in covered for r in api)
+    # nothing else (e.g. a mounted sub-app) may serve under /api
+    assert not [r for r in app.routes if getattr(r, "path", "").startswith("/api") and not isinstance(r, APIRoute)]

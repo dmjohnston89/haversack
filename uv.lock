@@ -274,7 +274,7 @@ requires-dist = [
     { name = "alembic" },
     { name = "fastapi" },
     { name = "psutil", specifier = ">=7.2.2" },
-    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.14" },
     { name = "sqlalchemy", specifier = ">=2" },
     { name = "typer" },
     { name = "uvicorn" },
