@@ -80,5 +80,5 @@ docker compose -f /path/to/compose.yaml up -d
 ```
 
 Put your edited copy on the NAS first. Use `docker compose -f /path/to/compose.yaml pull`
-followed by `up -d` to update, and `docker compose -f /path/to/compose.yaml exec web haversack scan`
+followed by `up -d` to update, and `docker compose -f /path/to/compose.yaml exec worker ionice -c3 nice -n 10 haversack scan`
 to run commands in the container.

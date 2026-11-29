@@ -65,7 +65,8 @@ def test_dockerfile_rulings():
     assert "mkdir /data" in text and "chown 1000:1000 /data" in text
     assert "FROM --platform=$BUILDPLATFORM node:24-slim" in text
     assert "ghcr.io/astral-sh/uv:latest" not in text
-    assert "UV_NO_CACHE=1" in text
+    assert re.search(r"^    UV_NO_CACHE=1 \\$", text, re.M)
+    assert not [ln for ln in text.splitlines() if "\\n" in ln]  # no literal backslash-n
 
 
 def test_compose_worker_healthcheck_disabled():
