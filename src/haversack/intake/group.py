@@ -13,7 +13,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
-from time import monotonic
+from time import monotonic, sleep
 
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
@@ -32,6 +32,7 @@ GROUP_KINDS = ("mesh", "slicer_project", "sliced")  # images only feed thumbnail
 HASH_KINDS = (*GROUP_KINDS, "image")  # scoped Locations that are always fully hashed
 COMMIT_EVERY_MODELS = 100  # at most this many model keys per write batch ...
 COMMIT_SECONDS = 1.0  # ... and a batch commits once it has held the write lock this long
+BATCH_PAUSE_SECONDS = 0.1  # between batches the lock is left free, so a waiting owner action gets in
 _IN_CHUNK = 500
 _STATUS_ORDER = {"accepted": 0, "candidate": 1, "ignored": 2}
 
@@ -299,6 +300,8 @@ def group_scope(
         session.commit()
         if progress is not None:
             progress(stats)
+        if i < len(keys):  # without a pause the next BEGIN IMMEDIATE wins the lock again at once
+            sleep(BATCH_PAUSE_SECONDS)
 
     _write_lock(session)
     taken = _placed_files(session, {loc.file_id for _, members in add_files.values() for loc, _ in members})

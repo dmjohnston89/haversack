@@ -621,3 +621,15 @@ def test_model_accepted_between_batches_gets_add_files_not_attach(env, monkeypat
     assert stats.add_file_suggestions == 1 and stats.candidates_updated == 0
     head = env.session.scalars(select(Location).where(Location.rel_path == "Zorn/Zorn_Head.stl")).one()
     assert env.suggestion(zorn, "add_files").value["file_ids"] == [head.file_id]
+
+
+def test_group_pauses_between_batches(env, monkeypatch):
+    """The write lock is left free between batches (not after the last one), so owner actions get in."""
+    from haversack.intake import group as group_mod
+
+    env.add({"Alpha/Alpha.stl": 100, "Bravo/Bravo.stl": 110, "Charlie/Charlie.stl": 120}).index()
+    monkeypatch.setattr(group_mod, "COMMIT_EVERY_MODELS", 1)
+    pauses = []
+    monkeypatch.setattr(group_mod, "sleep", pauses.append)
+    assert env.group().candidates_new == 3
+    assert pauses == [group_mod.BATCH_PAUSE_SECONDS] * 2 and group_mod.BATCH_PAUSE_SECONDS >= 0.1

@@ -103,6 +103,8 @@ def test_image_installs_7zip_with_rar5_codec():
     assert '7zz i || true' in docker and '7z i || true' in docker  # full output in the build log
     assert "exit 1" in docker  # neither binary decodes Rar5: the build fails
     assert "ENV HAVERSACK_7Z_BIN=/usr/local/bin/haversack-7z" in docker
+    # checked again through the symlink the app uses, so a lost plugin fails the build
+    assert docker.index("has_rar5 /usr/local/bin/haversack-7z") > docker.index("ln -s ")
     smoke = (ROOT / "deploy" / "smoke.sh").read_text(encoding="utf-8")
     assert '"$HAVERSACK_7Z_BIN" i' in smoke and RAR5_CODEC_CHECK in smoke and "grep -q Rar" not in smoke
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

@@ -204,17 +204,36 @@ def _unpack_one(
                 _unpack_one(session, config, stats, child, child_path, depth + 1)
 
 
+# Top-level Locations an unpack run looks at: archives by kind, plus split-volume parts by name
+# (".001", ".0001", ".r00" map to kind "other"). unpack_pending and unpack_wanted share this selection,
+# so anything "wanted" is always visited (and records an attempt), never left to re-queue itself.
+_ARCHIVE_LIKE = or_(
+    Location.kind == "archive",
+    Location.rel_path.op("GLOB")("*.[0-9][0-9][0-9]*"),
+    Location.rel_path.op("GLOB")("*.[rR][0-9][0-9]*"),
+)
+
+
+def _unpack_role(kind: str, name: str) -> str | None:
+    """"open" (unpack it), "covered" (a later volume, opened through its first) or None (not an archive)."""
+    role = volume_role(name)
+    if role == "later":
+        return "covered"
+    if kind == "archive" or role == "first":
+        return "open"
+    return None
+
+
 def unpack_pending(
     session: Session, config: Config, progress: Callable[[UnpackStats], None] | None = None
 ) -> UnpackStats:
     stats = UnpackStats()
     root_paths = {r.id: r.path for r in session.scalars(select(SourceRoot).where(SourceRoot.enabled.is_(True)))}
-    # Archives by kind, plus split-volume parts by name (".001" and ".r00" map to kind "other").
     rows = session.execute(
         select(Location.id, Location.kind, Location.rel_path)
         .join(SourceRoot, SourceRoot.id == Location.root_id)
         .where(
-            or_(Location.kind == "archive", Location.rel_path.like("%.___"), Location.rel_path.like("%.r__")),
+            _ARCHIVE_LIKE,
             Location.member_path.is_(None),
             Location.missing.is_(False),
             SourceRoot.enabled.is_(True),
@@ -222,10 +241,7 @@ def unpack_pending(
         )
         .order_by(Location.id)
     ).all()
-    ids = [
-        lid for lid, kind, rel in rows
-        if kind == "archive" or volume_role(rel.rsplit("/", 1)[-1]) in ("first", "later")
-    ]
+    ids = [lid for lid, kind, rel in rows if _unpack_role(kind, rel.rsplit("/", 1)[-1]) is not None]
     for loc_id in ids:
         loc = session.get(Location, loc_id)
         root_path = root_paths.get(loc.root_id) if loc is not None else None
@@ -250,9 +266,7 @@ def unpack_wanted(session: Session, *, retry_failed: bool) -> bool:
     eligible = _RETRY_OK if retry_failed else (
         Location.unpack_error.is_(None) & Location.unpack_attempted_at.is_(None)
     )
-    top = Location.member_path.is_(None) & or_(
-        Location.kind == "archive", Location.rel_path.op("GLOB")("*.[0-9][0-9][0-9]*")
-    )
+    top = Location.member_path.is_(None) & _ARCHIVE_LIKE
     nested = (
         Location.member_path.is_not(None) & (Location.kind == "archive")
         & parent.member_path.is_(None) & parent.missing.is_(False)
@@ -267,8 +281,7 @@ def unpack_wanted(session: Session, *, retry_failed: bool) -> bool:
     ).all()
     wanted = []
     for lid, kind, rel, member in rows:
-        role = volume_role((member or rel).rsplit("/", 1)[-1])
-        if role != "later" and (kind == "archive" or role == "first"):
+        if _unpack_role(kind, (member or rel).rsplit("/", 1)[-1]) == "open":
             wanted.append(lid)
     if not wanted:
         return False

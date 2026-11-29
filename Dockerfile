@@ -34,6 +34,10 @@ RUN set -eu; \
     fi; \
     ln -s "$(command -v "$bin")" /usr/local/bin/haversack-7z; \
     echo "HAVERSACK_7Z_BIN -> $bin"; \
+    echo "---- haversack-7z i"; /usr/local/bin/haversack-7z i || true; \
+    if ! has_rar5 /usr/local/bin/haversack-7z; then \
+        echo "the Rar5 codec is lost when $bin runs through the symlink" >&2; exit 1; \
+    fi; \
     rm -rf /var/lib/apt/lists/*
 ENV HAVERSACK_7Z_BIN=/usr/local/bin/haversack-7z
 

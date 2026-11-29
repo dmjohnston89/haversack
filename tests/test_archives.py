@@ -1083,3 +1083,35 @@ def test_failure_to_record_a_failure_does_not_stop_the_run(env, monkeypatch):
     stats = unpack_pending(session, cfg)
     assert not state["armed"] and stats.failed == 1
     assert [m.rel_path for m in _members(session)] == ["b.zip"]
+
+
+def test_four_digit_split_first_volume_does_not_loop(tmp_path):
+    """A ".7z.0001" first volume is selected by unpack_pending exactly as by unpack_wanted, so
+    `worker --once` visits it (recording an attempt) and terminates instead of looping hash <-> unpack."""
+    import threading
+
+    from haversack.db.models import Job
+    from haversack.jobs.queue import enqueue
+    from haversack.jobs.worker import run_worker
+
+    src = make_tree(tmp_path / "src", {"set/a.7z.0001": b"7z" * 40, "set/a.7z.0002": b"zz" * 40})
+    cfg = Config(
+        data_dir=tmp_path / "data",
+        roots=[RootConfig(name="r", path=src, kind="library", extensions={"0001", "0002"})],
+        leftover_patterns=[], min_dup_size=0, min_free_bytes=0,
+    )
+    engine = init_db(cfg)
+    session = session_factory(engine)()
+    try:
+        enqueue(session, "scan", {"root": "r"})
+        t = threading.Thread(target=run_worker, args=(cfg,), kwargs={"once": True}, daemon=True)
+        t.start()
+        t.join(timeout=60)
+        assert not t.is_alive(), "worker --once kept re-queueing unpack"
+        session.expire_all()
+        first = session.scalars(select(Location).where(Location.rel_path == "set/a.7z.0001")).one()
+        assert first.unpack_attempted_at is not None  # visited: unpacked or its failure recorded
+        assert [j.kind for j in session.scalars(select(Job).order_by(Job.id))].count("unpack") <= 2
+    finally:
+        session.close()
+        engine.dispose()
