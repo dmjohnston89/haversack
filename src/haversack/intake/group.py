@@ -3,13 +3,17 @@
 Idempotent: a file already in any model stays where it is (so splits and merges survive a
 re-group); new files join the candidate with their scope key, become one pending `add_files`
 suggestion on an accepted model, or are left out for an ignored one. Writes are committed in
-batches of whole models, so an interrupted run never leaves a half-built candidate.
+batches of whole models, so an interrupted run never leaves a half-built candidate. Each batch holds
+SQLite's write lock (BEGIN IMMEDIATE, like an inbox action) and re-reads its models first, so an owner
+action committed between batches (an accept, a merge) is seen; batches end after about a second, so
+owner actions never wait long.
 """
 
 import logging
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from time import monotonic
 
 from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session
@@ -26,7 +30,8 @@ logger = logging.getLogger("haversack.group")
 
 GROUP_KINDS = ("mesh", "slicer_project", "sliced")  # images only feed thumbnails
 HASH_KINDS = (*GROUP_KINDS, "image")  # scoped Locations that are always fully hashed
-COMMIT_EVERY_MODELS = 100
+COMMIT_EVERY_MODELS = 100  # at most this many model keys per write batch ...
+COMMIT_SECONDS = 1.0  # ... and a batch commits once it has held the write lock this long
 _IN_CHUNK = 500
 _STATUS_ORDER = {"accepted": 0, "candidate": 1, "ignored": 2}
 
@@ -184,11 +189,27 @@ def merge_targets(session: Session) -> dict[int, int]:
     return {mid: after["into_id"] for mid, after in rows if isinstance(after, dict) and "into_id" in after}
 
 
+def _write_lock(session: Session) -> None:
+    """Take SQLite's write lock now (as `actions._begin` does), so what a batch reads stays current until
+    it commits. Unlike `_begin` it keeps cached rows: the batch re-reads the models it needs itself."""
+    session.flush()
+    conn = session.connection()
+    if not conn.connection.dbapi_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def _placed_files(session: Session, file_ids: set[int]) -> set[int]:
+    found: set[int] = set()
+    for chunk in _chunks(sorted(file_ids)):
+        found.update(session.scalars(select(VariantFile.file_id).distinct().where(VariantFile.file_id.in_(chunk))))
+    return found
+
+
 def _follow_merges(session: Session, model: Model, merges: dict[int, int]) -> Model:
     seen: set[int] = set()
     while model.status == "ignored" and model.id in merges and model.id not in seen:
         seen.add(model.id)
-        into = session.get(Model, merges[model.id])
+        into = session.get(Model, merges[model.id], populate_existing=True)
         if into is None:
             break
         model = into
@@ -250,49 +271,83 @@ def group_scope(
         groups[info.scope_key(root_part)].append((loc, info))
 
     keys = sorted(groups)
-    existing: dict[str, list[Model]] = defaultdict(list)
-    for chunk in _chunks(keys):
-        for m in session.scalars(select(Model).where(Model.scope_key.in_(chunk)).order_by(Model.id)):
-            existing[m.scope_key].append(m)
-
     fresh_add_files: set[int] = set()
     add_files: dict[int, tuple[Model, list[tuple[Location, PathInfo]]]] = {}  # accepted target -> new files
-    merges: dict[int, int] | None = None
-    for n, key in enumerate(keys, start=1):
-        members = sorted(groups[key], key=lambda m: m[0].id)
-        models = sorted(existing.get(key, []), key=lambda m: (_STATUS_ORDER.get(m.status, 9), m.id))
-        target = models[0] if models else None
-        if target is not None and target.status == "ignored":
-            if merges is None:
-                merges = merge_targets(session)
-            target = _follow_merges(session, target, merges)  # a merged-away model's files go to its target
-        if target is None:
-            first = next((info for _, info in members if info.name_index is not None), members[0][1])
-            target = Model(name=first.name_display, status="candidate", scope_key=key, pinned_fields=[])
-            session.add(target)
-            session.flush()
-            _attach(session, target, members, stats)
-            suggest_for(session, target, rules)
-            stats.candidates_new += 1
+    i = 0
+    while i < len(keys):
+        _write_lock(session)
+        chunk = keys[i : i + COMMIT_EVERY_MODELS]
+        existing: dict[str, list[Model]] = defaultdict(list)
+        for m in session.scalars(
+            select(Model).where(Model.scope_key.in_(chunk)).order_by(Model.id).execution_options(populate_existing=True)
+        ):
+            existing[m.scope_key].append(m)
+        # placed by an owner action (accept add files, split) since this run started
+        taken = _placed_files(session, {loc.file_id for key in chunk for loc, _ in groups[key]})
+        merges: dict[int, int] | None = None
+        started = monotonic()
+        for key in chunk:
+            i += 1
+            members = sorted((m for m in groups[key] if m[0].file_id not in taken), key=lambda m: m[0].id)
+            if members:
+                if merges is None and any(m.status == "ignored" for m in existing.get(key, [])):
+                    merges = merge_targets(session)
+                _place(session, key, members, existing.get(key, []), merges or {}, rules, add_files,
+                       fresh_add_files, stats)
+            if monotonic() - started >= COMMIT_SECONDS:
+                break
+        session.commit()
+        if progress is not None:
+            progress(stats)
+
+    _write_lock(session)
+    taken = _placed_files(session, {loc.file_id for _, members in add_files.values() for loc, _ in members})
+    for target, members in add_files.values():
+        session.refresh(target)
+        members = sorted((m for m in members if m[0].file_id not in taken), key=lambda m: m[0].id)
+        if not members:
+            fresh_add_files.discard(target.id)
         elif target.status == "accepted":
-            add_files.setdefault(target.id, (target, []))[1].extend(members)  # one suggestion per model
-            fresh_add_files.add(target.id)
-        elif target.status == "candidate":
+            _suggest_add_files(session, target, members, add_files_rule, stats)
+        elif target.status == "candidate":  # accepted no longer (an undo): its files join it as usual
+            fresh_add_files.discard(target.id)
             _attach(session, target, members, stats)
             suggest_for(session, target, rules)
             stats.candidates_updated += 1
-        # an ignored model is left alone, and its new files stay out of the inbox
-        if n % COMMIT_EVERY_MODELS == 0:
-            session.commit()
-            if progress is not None:
-                progress(stats)
-    for target, members in add_files.values():
-        _suggest_add_files(session, target, sorted(members, key=lambda m: m[0].id), add_files_rule, stats)
+        else:
+            fresh_add_files.discard(target.id)
     _supersede_stale_add_files(session, root_part, fresh_add_files)
     session.commit()
     if progress is not None:
         progress(stats)
     return stats
+
+
+def _place(
+    session: Session, key: str, members: list[tuple[Location, PathInfo]], models: list[Model],
+    merges: dict[int, int], rules, add_files: dict, fresh_add_files: set[int], stats: GroupStats,
+) -> None:
+    """Put one key's new files where they belong, by the (just re-read) status of its models."""
+    models = sorted(models, key=lambda m: (_STATUS_ORDER.get(m.status, 9), m.id))
+    target = models[0] if models else None
+    if target is not None and target.status == "ignored":
+        target = _follow_merges(session, target, merges)  # a merged-away model's files go to its target
+    if target is None:
+        first = next((info for _, info in members if info.name_index is not None), members[0][1])
+        target = Model(name=first.name_display, status="candidate", scope_key=key, pinned_fields=[])
+        session.add(target)
+        session.flush()
+        _attach(session, target, members, stats)
+        suggest_for(session, target, rules)
+        stats.candidates_new += 1
+    elif target.status == "accepted":
+        add_files.setdefault(target.id, (target, []))[1].extend(members)  # one suggestion per model
+        fresh_add_files.add(target.id)
+    elif target.status == "candidate":
+        _attach(session, target, members, stats)
+        suggest_for(session, target, rules)
+        stats.candidates_updated += 1
+    # an ignored model is left alone, and its new files stay out of the inbox
 
 
 def group_all(session: Session, config: Config, progress: Callable[[dict], None] | None = None) -> dict:

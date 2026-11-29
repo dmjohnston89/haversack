@@ -590,3 +590,34 @@ def test_manual_group_job_unpacks_already_indexed_archive(env):
     assert [vf.location_id for vf in env.vfiles(model)] == [
         env.session.scalars(select(Location.id).where(Location.member_path == "Behir/Behir_Body.stl")).one()
     ]
+
+
+def test_model_accepted_between_batches_gets_add_files_not_attach(env, monkeypatch):
+    """A long group run re-reads each batch's models: one accepted meanwhile (another session) is not edited."""
+    from haversack.intake import actions, group as group_mod
+
+    env.add({"Zorn/Zorn_Body.stl": 100}).index()
+    env.group()
+    (zorn,) = env.models()
+    before = sorted(vf.file_id for vf in env.vfiles(zorn))
+    env.add({"Behir/Behir_Body.stl": 110, "Zorn/Zorn_Head.stl": 120}).index()
+    monkeypatch.setattr(group_mod, "COMMIT_EVERY_MODELS", 1)
+    other = session_factory(env.engine)()
+    accepted = []
+
+    def between_batches(_stats):
+        if not accepted:  # after the first batch ("behir") is committed
+            actions.accept(other, [zorn.id])
+            other.commit()
+            accepted.append(True)
+
+    try:
+        stats = group_scope(env.session, env.cfg, SCOPE, progress=between_batches)
+    finally:
+        other.close()
+    env.session.expire_all()
+    assert accepted and env.session.get(Model, zorn.id).status == "accepted"
+    assert sorted(vf.file_id for vf in env.vfiles(zorn)) == before  # nothing attached to the accepted model
+    assert stats.add_file_suggestions == 1 and stats.candidates_updated == 0
+    head = env.session.scalars(select(Location).where(Location.rel_path == "Zorn/Zorn_Head.stl")).one()
+    assert env.suggestion(zorn, "add_files").value["file_ids"] == [head.file_id]
