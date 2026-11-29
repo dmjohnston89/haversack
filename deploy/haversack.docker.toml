@@ -2,6 +2,10 @@
 # start and never overwritten; edit that copy to change it.
 # Access control (team domain, audience, owner emails, LAN owner port) comes from the
 # environment in compose.yaml, so there is no [access] table here.
+#
+# The LAN port only answers Host values that are IP addresses, localhost or *.local names.
+# To open it by another DNS name, list it (no port) here or set HAVERSACK_LAN_ALLOWED_HOSTS.
+# lan_allowed_hosts = ["haversack.example.com"]
 
 data_dir = "/data"
 min_dup_size = 4096

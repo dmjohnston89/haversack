@@ -193,7 +193,7 @@ def test_every_route_protected(tmp_path):
 def test_lan_mode_owner(tmp_path):
     app = build(tmp_path)
     app.state.mode = "lan"
-    with TestClient(app) as c:
+    with TestClient(app, base_url="http://127.0.0.1") as c:
         assert c.get("/api/me").json() == {"email": None, "role": "owner"}
         assert c.get("/api/roots").status_code == 200
 

@@ -68,6 +68,7 @@ class Config:
     access: AccessConfig | None = None
     owner_emails: tuple[str, ...] = ()  # lowercased, stripped
     lan_owner_port: int | None = None
+    lan_allowed_hosts: tuple[str, ...] = ()  # extra Host names the LAN port accepts, lowercased, no ports
 
     def __post_init__(self) -> None:
         if self.db_path is None:
@@ -169,6 +170,12 @@ def _parse_emails(values) -> tuple[str, ...]:
     return tuple(e for e in (str(v).strip().lower() for v in values) if e)
 
 
+def _parse_hosts(values) -> tuple[str, ...]:
+    if isinstance(values, str):
+        raise ValueError("lan_allowed_hosts must be a list of host names")
+    return tuple(h for h in (str(v).strip().lower() for v in values) if h)
+
+
 def _parse_port(value) -> int | None:
     if value is None:
         return None
@@ -222,6 +229,8 @@ def load_config(path: Path | None = None) -> Config:
     env_emails = _env("HAVERSACK_OWNER_EMAILS")
     owner_emails = _parse_emails(env_emails.split(",") if env_emails else raw.get("owner_emails", []))
     lan_owner_port = _parse_port(_env("HAVERSACK_LAN_OWNER_PORT") or raw.get("lan_owner_port"))
+    env_hosts = _env("HAVERSACK_LAN_ALLOWED_HOSTS")
+    lan_allowed_hosts = _parse_hosts(env_hosts.split(",") if env_hosts else raw.get("lan_allowed_hosts", []))
     access = _parse_access(raw.get("access", {}))
     config = Config(
         data_dir=data_dir,
@@ -233,6 +242,7 @@ def load_config(path: Path | None = None) -> Config:
         access=access,
         owner_emails=owner_emails,
         lan_owner_port=lan_owner_port,
+        lan_allowed_hosts=lan_allowed_hosts,
     )
     _check_paths(config, base)
     return config

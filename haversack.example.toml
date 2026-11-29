@@ -23,6 +23,11 @@ leftover_patterns = ["_cleanup/**", "_review/**", "Uploaded/**"]
 # It must never be the tunnel's target.
 # lan_owner_port = 8081
 #
+# The LAN port only answers requests whose Host is an IP address, localhost or a *.local
+# name (a defence against DNS rebinding). If you open it by another DNS name, list that
+# name here (no port). Environment override: HAVERSACK_LAN_ALLOWED_HOSTS (comma-separated).
+# lan_allowed_hosts = ["haversack.example.com"]
+#
 # [access]
 # team_domain = "example.cloudflareaccess.com"   # bare hostname, no scheme
 # audience = "<application audience tag>"

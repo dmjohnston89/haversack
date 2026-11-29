@@ -80,7 +80,7 @@ def test_tunnel_app_has_no_docs_lan_app_does(tmp_path, monkeypatch):
     tunnel = TestClient(create_app(cfg(tmp_path, access=ACCESS), "tunnel"))
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert tunnel.get(path).status_code == 404, path
-    lan = TestClient(create_app(cfg(tmp_path), "lan"))
+    lan = TestClient(create_app(cfg(tmp_path), "lan"), base_url="http://127.0.0.1")
     assert lan.get("/openapi.json").status_code == 200
 
 
