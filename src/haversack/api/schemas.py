@@ -97,6 +97,12 @@ class MeOut(BaseModel):
 # --- review inbox ---------------------------------------------------------------------------------
 
 
+class VariantChip(BaseModel):
+    support: str
+    scale_mm: int | None
+    edition: str | None
+
+
 class InboxRow(BaseModel):
     id: int
     name: str
@@ -108,6 +114,17 @@ class InboxRow(BaseModel):
     root: str | None
     prefix: str  # the folder holding the model's files ("" at the root)
     thumbnail_file_id: int | None
+    variant_chips: list[VariantChip] = []  # one per variant, ordered by support, scale, edition
+
+
+class AddFilesOut(BaseModel):
+    """A pending add_files suggestion on an accepted model."""
+
+    suggestion_id: int
+    model_id: int
+    model_name: str
+    files: int
+    explanation: str | None
 
 
 class InboxPage(BaseModel):

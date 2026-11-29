@@ -157,10 +157,196 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inbox List */
+        get: operations["inbox_list_api_inbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inbox Stats Route */
+        get: operations["inbox_stats_route_api_inbox_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/add-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending Add Files */
+        get: operations["pending_add_files_api_inbox_add_files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/learn/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Learn Preview */
+        get: operations["learn_preview_api_inbox_learn_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/{model_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inbox Detail */
+        get: operations["inbox_detail_api_inbox__model_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inbox Action */
+        post: operations["inbox_action_api_inbox_actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inbox Undo */
+        post: operations["inbox_undo_api_inbox_undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/learn": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inbox Learn */
+        post: operations["inbox_learn_api_inbox_learn_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/regroup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inbox Regroup */
+        post: operations["inbox_regroup_api_inbox_regroup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/files/{file_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** File Content */
+        get: operations["file_content_api_files__file_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AddFilesOut
+         * @description A pending add_files suggestion on an accepted model.
+         */
+        AddFilesOut: {
+            /** Suggestion Id */
+            suggestion_id: number;
+            /** Model Id */
+            model_id: number;
+            /** Model Name */
+            model_name: string;
+            /** Files */
+            files: number;
+            /** Explanation */
+            explanation: string | null;
+        };
         /** DupGroupOut */
         DupGroupOut: {
             /** File Id */
@@ -240,6 +426,179 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** InboxActionIn */
+        InboxActionIn: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "accept" | "set_field" | "merge" | "split" | "ignore" | "accept_add_files";
+            /**
+             * Ids
+             * @default []
+             */
+            ids: number[];
+            /** Field */
+            field?: string | null;
+            /** Value */
+            value?: {
+                [key: string]: unknown;
+            } | unknown[] | string | number | boolean | null;
+            /** Into Id */
+            into_id?: number | null;
+            /**
+             * Variant Ids
+             * @default []
+             */
+            variant_ids: number[];
+            /**
+             * File Ids
+             * @default []
+             */
+            file_ids: number[];
+            /** Suggestion Id */
+            suggestion_id?: number | null;
+        };
+        /** InboxActionOut */
+        InboxActionOut: {
+            /** Batch Id */
+            batch_id: number;
+            /** Model Id */
+            model_id?: number | null;
+        };
+        /** InboxDetail */
+        InboxDetail: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+            /** Confidence */
+            confidence: number | null;
+            /** Scope Key */
+            scope_key: string | null;
+            /** Root */
+            root: string | null;
+            /** Creator */
+            creator: string | null;
+            /** Release */
+            release: {
+                [key: string]: unknown;
+            } | null;
+            /** Print Type */
+            print_type: string | null;
+            /** Purchased */
+            purchased: boolean | null;
+            /** Tags */
+            tags: string[];
+            /** Notes */
+            notes: string | null;
+            /** Thumbnail File Id */
+            thumbnail_file_id: number | null;
+            /** Pinned Fields */
+            pinned_fields: string[];
+            /** Variants */
+            variants: components["schemas"]["InboxVariantOut"][];
+            /** Suggestions */
+            suggestions: components["schemas"]["SuggestionOut"][];
+            /** Segments */
+            segments: components["schemas"]["SegmentOut"][];
+        };
+        /** InboxFileOut */
+        InboxFileOut: {
+            /** Id */
+            id: number;
+            /** File Id */
+            file_id: number;
+            /** Path */
+            path: string;
+            /** Part */
+            part: string | null;
+            /** Format */
+            format: string | null;
+            /** Size */
+            size: number;
+        };
+        /** InboxPage */
+        InboxPage: {
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Items */
+            items: components["schemas"]["InboxRow"][];
+        };
+        /** InboxRow */
+        InboxRow: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+            /** Creator */
+            creator: string | null;
+            /** Files */
+            files: number;
+            /** Variants */
+            variants: number;
+            /** Confidence */
+            confidence: number | null;
+            /** Root */
+            root: string | null;
+            /** Prefix */
+            prefix: string;
+            /** Thumbnail File Id */
+            thumbnail_file_id: number | null;
+            /**
+             * Variant Chips
+             * @default []
+             */
+            variant_chips: components["schemas"]["VariantChip"][];
+        };
+        /** InboxStatsOut */
+        InboxStatsOut: {
+            /** Candidates */
+            candidates: number;
+            /** Accepted As Is */
+            accepted_as_is: number;
+            /** Accepted Fixed */
+            accepted_fixed: number;
+            /** Fixed By Field */
+            fixed_by_field: {
+                [key: string]: number;
+            };
+            /** Merged */
+            merged: number;
+            /** Split */
+            split: number;
+            /** Ignored */
+            ignored: number;
+            /** Pending */
+            pending: number;
+            /** Files In Accepted */
+            files_in_accepted: number;
+            /** Accept Rate */
+            accept_rate: number | null;
+            /** Fix Rate */
+            fix_rate: number | null;
+        };
+        /** InboxVariantOut */
+        InboxVariantOut: {
+            /** Id */
+            id: number;
+            /** Support */
+            support: string;
+            /** Scale Mm */
+            scale_mm: number | null;
+            /** Edition */
+            edition: string | null;
+            /** Files */
+            files: components["schemas"]["InboxFileOut"][];
+        };
         /** JobOut */
         JobOut: {
             /** Id */
@@ -273,12 +632,40 @@ export interface components {
             /** Error */
             error?: string | null;
         };
+        /** LearnIn */
+        LearnIn: {
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "segment" | "alias";
+            /** Segment Key */
+            segment_key: string;
+            /** Kind */
+            kind?: ("noise" | "bucket") | null;
+            /** Creator */
+            creator?: string | null;
+        };
+        /** LearnOut */
+        LearnOut: {
+            /** Batch Id */
+            batch_id: number;
+            /** Rule Id */
+            rule_id: number;
+            /** Affected */
+            affected: number;
+        };
         /** MeOut */
         MeOut: {
             /** Email */
             email: string | null;
             /** Role */
             role: string;
+        };
+        /** PreviewOut */
+        PreviewOut: {
+            /** Affected */
+            affected: number;
         };
         /** RootCombo */
         RootCombo: {
@@ -310,6 +697,45 @@ export interface components {
             /** Hashed Count */
             hashed_count: number;
         };
+        /** SegmentOut */
+        SegmentOut: {
+            /** Raw */
+            raw: string;
+            /** Display */
+            display: string;
+            /** Key */
+            key: string;
+            /** Kind */
+            kind: string;
+            /** Role */
+            role: string;
+            /** Rule Ids */
+            rule_ids: number[];
+        };
+        /** SuggestionOut */
+        SuggestionOut: {
+            /** Id */
+            id: number;
+            /** Field */
+            field: string;
+            /** Value */
+            value: {
+                [key: string]: unknown;
+            } | unknown[] | string | number | boolean | null;
+            /** Confidence */
+            confidence: number | null;
+            /** Rule Id */
+            rule_id: number | null;
+            /** Explanation */
+            explanation: string | null;
+            /** Status */
+            status: string;
+        };
+        /** UndoOut */
+        UndoOut: {
+            /** Batch Id */
+            batch_id: number | null;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -322,6 +748,15 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VariantChip */
+        VariantChip: {
+            /** Support */
+            support: string;
+            /** Scale Mm */
+            scale_mm: number | null;
+            /** Edition */
+            edition: string | null;
         };
     };
     responses: never;
@@ -559,6 +994,299 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    inbox_list_api_inbox_get: {
+        parameters: {
+            query?: {
+                status?: "candidate" | "accepted" | "ignored";
+                min_conf?: number | null;
+                max_conf?: number | null;
+                root?: string | null;
+                prefix?: string | null;
+                creator?: string | null;
+                q?: string | null;
+                sort?: "confidence_desc" | "confidence_asc" | "name" | "files" | "newest";
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inbox_stats_route_api_inbox_stats_get: {
+        parameters: {
+            query?: {
+                scope?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxStatsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pending_add_files_api_inbox_add_files_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddFilesOut"][];
+                };
+            };
+        };
+    };
+    learn_preview_api_inbox_learn_preview_get: {
+        parameters: {
+            query: {
+                type: "segment" | "alias";
+                segment_key: string;
+                kind?: ("noise" | "bucket") | null;
+                creator?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inbox_detail_api_inbox__model_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inbox_action_api_inbox_actions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxActionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxActionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inbox_undo_api_inbox_undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UndoOut"];
+                };
+            };
+        };
+    };
+    inbox_learn_api_inbox_learn_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LearnIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LearnOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inbox_regroup_api_inbox_regroup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+        };
+    };
+    file_content_api_files__file_id__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

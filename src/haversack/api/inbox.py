@@ -149,12 +149,16 @@ def inbox_list(
     ).all()
     ids = [m.id for m in models]
     file_counts: dict[int, int] = {}
-    variant_counts: dict[int, int] = {}
+    chips: dict[int, list[schemas.VariantChip]] = {}
     locs: dict[int, list[Location]] = {}
     if ids:
-        variant_counts = dict(session.execute(
-            select(Variant.model_id, func.count()).where(Variant.model_id.in_(ids)).group_by(Variant.model_id)
-        ).all())
+        for v in session.scalars(
+            select(Variant).where(Variant.model_id.in_(ids))
+            .order_by(Variant.support, Variant.scale_mm.nulls_first(), Variant.edition.nulls_first(), Variant.id)
+        ):
+            chips.setdefault(v.model_id, []).append(
+                schemas.VariantChip(support=v.support, scale_mm=v.scale_mm, edition=v.edition)
+            )
         for mid, loc in session.execute(
             select(Variant.model_id, Location)
             .join(VariantFile, VariantFile.variant_id == Variant.id)
@@ -177,8 +181,9 @@ def inbox_list(
         items.append(schemas.InboxRow(
             id=m.id, name=m.name, status=m.status,
             creator=creators.get(m.creator_id) if m.creator_id else pending_creator.get(m.id),
-            files=file_counts.get(m.id, 0), variants=variant_counts.get(m.id, 0), confidence=m.confidence,
+            files=file_counts.get(m.id, 0), variants=len(chips.get(m.id, [])), confidence=m.confidence,
             root=_root_of(m.scope_key), prefix=_folder(locs.get(m.id, [])), thumbnail_file_id=thumb,
+            variant_chips=chips.get(m.id, []),
         ))
     return schemas.InboxPage(total=total, page=page, page_size=page_size, items=items)
 
@@ -186,6 +191,23 @@ def inbox_list(
 @router.get("/inbox/stats", response_model=schemas.InboxStatsOut)
 def inbox_stats_route(session: SessionDep, scope: str | None = None) -> schemas.InboxStatsOut:
     return schemas.InboxStatsOut(**inbox_stats(session, scope).as_dict())
+
+
+@router.get("/inbox/add-files", response_model=list[schemas.AddFilesOut])
+def pending_add_files(session: SessionDep) -> list[schemas.AddFilesOut]:
+    rows = session.execute(
+        select(Suggestion, Model.name)
+        .join(Model, Model.id == Suggestion.model_id)
+        .where(Suggestion.field == "add_files", Suggestion.status == "pending", Model.status == "accepted")
+        .order_by(Suggestion.id)
+    ).all()
+    return [
+        schemas.AddFilesOut(
+            suggestion_id=s.id, model_id=s.model_id, model_name=name,
+            files=len((s.value or {}).get("file_ids", [])), explanation=s.explanation,
+        )
+        for s, name in rows
+    ]
 
 
 @router.get("/inbox/learn/preview", response_model=schemas.PreviewOut)

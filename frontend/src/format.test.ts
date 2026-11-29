@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes } from './format'
+import { chipLabel, formatBytes } from './format'
 
 describe('formatBytes', () => {
   it('uses binary units with one decimal', () => {
@@ -11,5 +11,13 @@ describe('formatBytes', () => {
   it('shows small values in bytes', () => {
     expect(formatBytes(0)).toBe('0 B')
     expect(formatBytes(1023)).toBe('1023 B')
+  })
+})
+
+describe('chipLabel', () => {
+  it('names support, scale and a non-default edition', () => {
+    expect(chipLabel({ support: 'presupported', scale_mm: null, edition: 'full' })).toBe('presupported')
+    expect(chipLabel({ support: 'unsupported', scale_mm: 32, edition: null })).toBe('unsupported 32mm')
+    expect(chipLabel({ support: 'unknown', scale_mm: 75, edition: 'bust' })).toBe('unknown 75mm bust')
   })
 })

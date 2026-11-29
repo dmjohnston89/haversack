@@ -3,11 +3,13 @@ import { NavLink, Route, Routes } from 'react-router'
 import styles from './App.module.css'
 import { api } from './api/client'
 import Duplicates from './pages/Duplicates'
+import Inbox from './pages/Inbox'
 import Jobs from './pages/Jobs'
 import Sources from './pages/Sources'
 
 const LINKS: [string, string][] = [
   ['/', 'Duplicates'],
+  ['/inbox', 'Inbox'],
   ['/sources', 'Sources'],
   ['/jobs', 'Jobs'],
 ]
@@ -92,6 +94,7 @@ export default function App() {
       <main className={styles.main}>
         <Routes>
           <Route path="/" element={<Duplicates />} />
+          <Route path="/inbox" element={<Inbox />} />
           <Route path="/sources" element={<Sources />} />
           <Route path="/jobs" element={<Jobs />} />
         </Routes>

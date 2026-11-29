@@ -207,7 +207,7 @@ def test_viewer_403_on_every_inbox_route(tmp_path):
                 assert c.request(method, path, headers=viewer).status_code == 403, path
                 checked += 1
         assert c.get("/api/inbox", headers=hdr()).status_code == 200  # the owner gets in
-    assert checked == 9
+    assert checked == 10
 
 
 def test_cross_site_inbox_post_blocked(client):
@@ -228,3 +228,25 @@ def test_cli_inbox_stats(env, tmp_path):
     assert result.exit_code == 0, result.output
     assert "candidates" in result.output and "accept_rate" in result.output
     assert env.session.scalars(select(Job)).all() == []
+
+
+def test_list_rows_carry_variant_chips(client):
+    rows = _by_name(client)
+    assert rows["Ogre"]["variant_chips"] == [
+        {"support": "presupported", "scale_mm": None, "edition": "full"},
+        {"support": "unsupported", "scale_mm": None, "edition": "full"},
+    ]
+    assert rows["Imp"]["variant_chips"] == [{"support": "unknown", "scale_mm": None, "edition": "full"}]
+
+
+def test_pending_add_files_listed_for_accepted_models(client, env):
+    assert client.get("/api/inbox/add-files").json() == []
+    behir = _by_name(client)["Behir"]
+    assert client.post("/api/inbox/actions", json={"action": "accept", "ids": [behir["id"]]}).status_code == 200
+    env.add({"Behir/Supported/Behir_Tail_Supported.stl": 150}).index().group()
+    (item,) = client.get("/api/inbox/add-files").json()
+    assert (item["model_id"], item["model_name"], item["files"]) == (behir["id"], "Behir", 1)
+    assert item["explanation"]
+    r = client.post("/api/inbox/actions", json={"action": "accept_add_files", "suggestion_id": item["suggestion_id"]})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/inbox/add-files").json() == []
