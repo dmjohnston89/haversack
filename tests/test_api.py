@@ -3,7 +3,6 @@ from conftest import make_tree
 from fastapi.testclient import TestClient
 
 from haversack import __version__
-from haversack.api.app import create_app
 from haversack.config import Config, RootConfig
 from haversack.db.engine import init_db, session_factory
 from haversack.scan.hasher import hash_pending
@@ -13,7 +12,7 @@ DUP = b"x" * 5000
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, lan_app):
     a = make_tree(tmp_path / "a", {"m/one.stl": DUP, "m/two.stl": b"unique-a" * 10})
     b = make_tree(tmp_path / "b", {"n/one.stl": DUP, "n/three.stl": b"unique-b" * 10})
     c = make_tree(tmp_path / "c", {"z.stl": b"zzz"})
@@ -33,7 +32,7 @@ def client(tmp_path):
         scan_root(s, cfg, "b")
         hash_pending(s, cfg, mode="candidates")
     engine.dispose()
-    with TestClient(create_app(cfg)) as c:
+    with TestClient(lan_app(cfg)) as c:
         yield c
 
 
@@ -114,12 +113,12 @@ def test_unknown_api_path_is_json_404(client):
     assert r.status_code == 404 and r.json()["detail"]
 
 
-def test_spa_fallback(tmp_path, monkeypatch):
+def test_spa_fallback(tmp_path, monkeypatch, lan_app):
     dist = tmp_path / "dist"
     make_tree(dist, {"index.html": b"<html>app</html>", "assets/app.js": b"console.log(1)"})
     monkeypatch.setenv("HAVERSACK_FRONTEND_DIST", str(dist))
     cfg = Config(data_dir=tmp_path / "data", roots=[], leftover_patterns=[])
-    with TestClient(create_app(cfg)) as c:
+    with TestClient(lan_app(cfg)) as c:
         assert c.get("/").text == "<html>app</html>"
         assert c.get("/some/route").text == "<html>app</html>"
         assert c.get("/assets/app.js").text == "console.log(1)"

@@ -79,8 +79,7 @@ def build(tmp_path, jwks=None):
         access=ACCESS,
         owner_emails=("owner@example.com",),
     )
-    app = create_app(cfg)
-    app.state.mode = "tunnel"
+    app = create_app(cfg, "tunnel")
     app.state.verifier = AccessVerifier(ACCESS, jwks_client=jwks or FakeJwks())
     return app
 

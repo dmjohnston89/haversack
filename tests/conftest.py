@@ -6,6 +6,14 @@ def _clean_config_env(monkeypatch):
     monkeypatch.delenv("HAVERSACK_CONFIG", raising=False)
 
 
+@pytest.fixture
+def lan_app():
+    """Build an owner-mode (LAN) app: lan_app(config)."""
+    from haversack.api.app import create_app
+
+    return lambda config: create_app(config, "lan")
+
+
 def make_tree(base, files):
     """Create files under `base`. An int value is that many deterministic pseudo-random bytes."""
     import random

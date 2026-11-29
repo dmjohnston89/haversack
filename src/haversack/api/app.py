@@ -4,12 +4,14 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from haversack import __version__
+from haversack.api.auth import AccessVerifier
 from haversack.api.routes import router
 from haversack.config import Config, load_config
 from haversack.db.engine import init_db, session_factory
@@ -22,7 +24,28 @@ def _frontend_dist() -> Path | None:
     return dist if (dist / "index.html").is_file() else None
 
 
-def create_app(config: Config) -> FastAPI:
+Mode = Literal["tunnel", "lan"]
+
+
+def plan_servers(config: Config, tunnel_port: int) -> list[tuple[Mode, int]]:
+    """The (mode, port) pairs to serve. The tunnel port needs [access]; the LAN owner port is opt-in."""
+    plan: list[tuple[Mode, int]] = []
+    if config.access is not None:
+        plan.append(("tunnel", tunnel_port))
+    if config.lan_owner_port is not None:
+        plan.append(("lan", config.lan_owner_port))
+    if not plan:
+        raise ValueError("nothing to serve: set [access] for the tunnel port or lan_owner_port")
+    if len({port for _, port in plan}) != len(plan):
+        raise ValueError(f"the tunnel port and lan_owner_port must differ (both are {plan[0][1]})")
+    return plan
+
+
+def create_app(config: Config, mode: Mode) -> FastAPI:
+    if mode == "tunnel" and config.access is None:
+        raise ValueError("tunnel port needs [access] config")
+    if mode not in ("tunnel", "lan"):
+        raise ValueError(f"unknown mode {mode!r}")
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = init_db(config)
@@ -36,7 +59,9 @@ def create_app(config: Config) -> FastAPI:
 
     app = FastAPI(title="Haversack", version=__version__, lifespan=lifespan)
     app.state.config = config
-    app.state.mode = "lan"  # Task 3 adds the mode argument; lan keeps localhost-only owner behaviour
+    app.state.mode = mode
+    if mode == "tunnel":
+        app.state.verifier = AccessVerifier(config.access)
     app.include_router(router)
 
     dist = _frontend_dist()
@@ -59,5 +84,8 @@ def create_app(config: Config) -> FastAPI:
 
 
 def app_factory() -> FastAPI:
-    """Import-string factory for `uvicorn --reload`; the config path comes from HAVERSACK_CONFIG."""
-    return create_app(load_config(None))
+    """Import-string factory for `uvicorn --reload`; config path and mode come from the environment.
+
+    `haversack serve` sets HAVERSACK_MODE; with it missing or unknown this raises rather than guessing.
+    """
+    return create_app(load_config(None), os.environ.get("HAVERSACK_MODE", ""))  # type: ignore[arg-type]

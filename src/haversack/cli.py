@@ -118,19 +118,65 @@ def worker(
 
 @app.command()
 def serve(
-    port: int = typer.Option(8080, "--port", help="Port to listen on (host is always 127.0.0.1)."),
+    port: int = typer.Option(8080, "--port", help="Tunnel port (needs [access] in the config)."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Address to listen on (a container passes 0.0.0.0)."),
     reload: bool = typer.Option(False, "--reload", help="Auto-reload on code changes (development)."),
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
 ) -> None:
-    """Serve the API and web UI on 127.0.0.1."""
+    """Serve the API and web UI: an Access-gated tunnel port and an optional LAN owner port."""
+    import asyncio
     import os
+    import signal
 
     import uvicorn
 
+    from haversack.api.app import create_app, plan_servers
+
     if config is not None:
         os.environ["HAVERSACK_CONFIG"] = str(config)
-    load_config(config)  # fail fast on a bad config
-    uvicorn.run("haversack.api.app:app_factory", factory=True, host="127.0.0.1", port=port, reload=reload)
+    cfg = load_config(config)  # fail fast on a bad config
+    try:
+        plan = plan_servers(cfg, port)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    if reload and len(plan) != 1:
+        typer.echo("--reload needs a single port", err=True)
+        raise typer.Exit(1)
+    for mode, p in plan:
+        typer.echo(
+            f"tunnel port {p} (Access required)" if mode == "tunnel"
+            else f"LAN owner port {p} (no login; never point the tunnel here)"
+        )
+
+    if reload:
+        os.environ["HAVERSACK_MODE"] = plan[0][0]
+        uvicorn.run("haversack.api.app:app_factory", factory=True, host=host, port=plan[0][1], reload=True)
+        return
+
+    class _Server(uvicorn.Server):
+        def capture_signals(self):  # one handler below stops every server
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    servers = [
+        _Server(uvicorn.Config(create_app(cfg, mode), host=host, port=p)) for mode, p in plan
+    ]
+
+    async def run_all() -> None:
+        def stop(signum, frame) -> None:
+            for s in servers:
+                s.handle_exit(signum, frame)
+
+        previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            await asyncio.gather(*(s.serve() for s in servers))
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+    asyncio.run(run_all())
 
 
 def _table(headers: list[str], rows: list[list[object]]) -> str:
