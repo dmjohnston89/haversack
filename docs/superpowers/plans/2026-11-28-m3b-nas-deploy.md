@@ -2,13 +2,16 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Haversack runs on the NAS as a Portainer stack, behind the Cloudflare tunnel with Cloudflare Access login. It indexes and hashes the NAS library and the consolidated share read-only, from local disk.
+**Goal:** Haversack runs on the NAS as a UGOS Docker app Project (a compose file), behind the Cloudflare tunnel with Cloudflare Access login. It indexes and hashes the NAS library and the consolidated share read-only, from local disk.
 
 **Architecture:**
 - **Access check:** the web process verifies Cloudflare Access JWTs on the tunnel port (8080). Requests that carry a valid JWT get an owner or viewer role.
 - **LAN port:** an optional second port (8081) treats every request as owner. It is for the home network only.
 - **Image:** one image runs both processes, web and worker, as two compose services.
-- **Build:** GitHub Actions runs the tests, builds a multi-arch image (amd64 natively, arm64 under QEMU), smoke-tests it and pushes it to ghcr.io.
+- **Build:** GitHub Actions runs the tests, builds each architecture on a native runner (`ubuntu-24.04` for amd64, `ubuntu-24.04-arm` for arm64; both are free once the repo is public), smoke-tests both, and pushes one multi-arch image to ghcr.io.
+- **Public repo:** the repo goes public in this milestone (the owner's call), so the ghcr image is public and the NAS pulls it with no token.
+
+**Spec deviation (owner's call):** the spec says Portainer stack. The owner uses the UGOS Docker app instead. Its Project feature takes the same compose file, pasted in, with the real values typed into the NAS copy only. The spec's open question about a ghcr pull token goes away because the image is public.
 - **Pre-deploy checks:** before any deploy, CI shows that the tunnel port rejects requests without a valid token.
 
 **Tech Stack:**
@@ -16,7 +19,7 @@
 - PyJWT with `[crypto]` (new dependency)
 - Docker multi-stage build: a node:24 stage builds the frontend; the runtime is python:3.12-slim
 - GitHub Actions: docker/setup-qemu-action, setup-buildx-action, login-action, build-push-action
-- Portainer stack
+- UGOS Docker app (Project = docker compose)
 
 **Spec:** docs/superpowers/specs/2026-11-27-haversack-design.md (§2 constraints, §5 architecture, §9 access control, §9a, §11 deployment, §12 milestone 3)
 
@@ -34,7 +37,7 @@
   - LAN port 8081 is "disabled unless `lan_owner_port` is set", treats requests as owner, and "must never be the tunnel's target".
 - Owner emails, the Access team domain and audience, the LAN owner port and the data directory are config-file or environment only. They are never editable in the UI.
 - Image name: `ghcr.io/<owner>/haversack`. In CI the owner comes from `${{ github.repository_owner }}`; it is never hard-coded.
-- No personal paths, share names, emails, hostnames or team domains in committed files. Real values live in the git-ignored `haversack.toml` and in the Portainer stack's environment.
+- No personal paths, share names, emails, hostnames or team domains in committed files. Real values live in the git-ignored `haversack.toml` and in the copy of the compose file pasted into the UGOS Docker app. The committed compose file holds only placeholders. The repo is public from Task 6 on, so this rule applies to everything committed.
 - Never write to, move or delete anything under X:\, S:\, OneDrive or Downloads. Verification on the NAS never attempts a write to a source mount, not even one expected to fail. Read-only status is checked from `/proc/mounts`.
 - Failure must lock the app, never open it:
   - a missing or bad Access config means the tunnel port is not served;
@@ -234,7 +237,7 @@
 - [ ] **Step 4:** Run `uv run pytest -q`. Expected: all pass.
 - [ ] **Step 5:** Commit `feat(db): online backup command with 7-copy retention`.
 
-### Task 5: Container image and Portainer stack
+### Task 5: Container image and UGOS compose project
 
 **Files:**
 - Create: `Dockerfile`, `.dockerignore`, `deploy/compose.yaml`, `deploy/haversack.docker.toml`, `deploy/entrypoint.sh`, `deploy/healthcheck.py`, `docs/deploy.md`
@@ -268,10 +271,14 @@
       - `consolidated` at `/sources/consolidated`, kind `consolidated`, priority 60;
     - the spec's leftover patterns;
     - no `[access]`, which comes from the environment.
-  - **`deploy/compose.yaml`** has two services on image `${HAVERSACK_IMAGE:-ghcr.io/OWNER/haversack:latest}`, where `OWNER` is a literal placeholder documented in `docs/deploy.md`.
+  - **`deploy/compose.yaml`** is pasted into the UGOS Docker app as a Project.
+    - Use no `${VAR}` interpolation and no `.env` file: it isn't confirmed that UGOS supports them. Every deployment-specific value is an inline placeholder in capitals starting `CHANGE_ME`, with a comment above it saying what goes there.
+    - The placeholders are the image owner, the two share host paths, the uid and gid, the team domain, the audience and the owner emails.
+    - Placeholders left unchanged must keep the app locked. A `CHANGE_ME` team domain fails key fetch, which gives a 503, never a pass.
+    - The image is `ghcr.io/CHANGE_ME_GITHUB_USER/haversack:latest`.
     - **web:**
-      - ports `8080:8080` and `${HAVERSACK_LAN_PORT:-8081}:8081`;
-      - env `HAVERSACK_ACCESS_TEAM_DOMAIN`, `HAVERSACK_ACCESS_AUDIENCE`, `HAVERSACK_OWNER_EMAILS` and `HAVERSACK_LAN_OWNER_PORT=8081`;
+      - ports `8080:8080` and `8081:8081`;
+      - an `environment:` block with `HAVERSACK_ACCESS_TEAM_DOMAIN`, `HAVERSACK_ACCESS_AUDIENCE`, `HAVERSACK_OWNER_EMAILS` and `HAVERSACK_LAN_OWNER_PORT: "8081"`;
       - `mem_limit: 384m`;
       - a healthcheck, `python /app/deploy/healthcheck.py`, which uses urllib against `http://127.0.0.1:8080/api/health` and falls back to 8081 when Access is unset;
       - `restart: unless-stopped`.
@@ -282,31 +289,26 @@
       - `restart: unless-stopped`.
     - **Both:**
       - volume `haversack-data:/data`;
-      - bind mounts `${NAS_LIBRARY_PATH}:/sources/nas:ro` and `${CONSOLIDATED_PATH}:/sources/consolidated:ro`;
-      - `user: "${PUID:-1000}:${PGID:-1000}"`.
+      - bind mounts `CHANGE_ME_STL_LIBRARY_HOST_PATH:/sources/nas:ro` and `CHANGE_ME_HAVERSACK_SHARE_HOST_PATH/Consolidated:/sources/consolidated:ro`;
+      - `user: "CHANGE_ME_UID:CHANGE_ME_GID"`, with a comment giving 1000:1000 as the usual value.
     - Top level: `volumes: {haversack-data: {}}`.
-  - **`docs/deploy.md`** covers the owner steps in order:
-    1. Create a GitHub classic PAT with only `read:packages`, then add the ghcr registry in Portainer.
-    2. Create the Cloudflare Access application for the hostname, with an allow policy listing the owner and friend emails, and note the team domain and AUD tag.
-    3. Find the NAS host paths of the two shares.
-    4. Create the Portainer stack from `deploy/compose.yaml` with these env vars:
-       - `HAVERSACK_IMAGE`
-       - `NAS_LIBRARY_PATH`
-       - `CONSOLIDATED_PATH`
-       - `PUID` and `PGID`: a NAS user that can read both shares
-       - `HAVERSACK_ACCESS_TEAM_DOMAIN`
-       - `HAVERSACK_ACCESS_AUDIENCE`
-       - `HAVERSACK_OWNER_EMAILS`
-    5. Point the tunnel's public hostname at `http://<nas-lan-ip>:8080`, **never 8081**, in bold.
-    6. Run the first scan via the UI or `docker exec … haversack scan`.
-    7. Back up with `docker exec <web> haversack db backup`.
-    8. Update: pull the new image and redeploy.
+  - **`docs/deploy.md`** covers the owner steps for the UGOS Docker app, in order:
+    1. Create the Cloudflare Access application for the hostname, with an allow policy listing the owner and friend emails, and note the team domain and AUD tag.
+    2. Find the NAS host paths of the two shares and a NAS user's uid and gid that can read both. Over SSH, `id <user>` gives the ids and `ls /volume*` gives the paths; the guide says to confirm the paths in the UGOS file manager.
+    3. In the UGOS Docker app, go to Project → Create. Paste `deploy/compose.yaml` and replace every `CHANGE_ME` value. Those values stay on the NAS and are never committed.
+    4. Point the tunnel's public hostname at `http://<nas-lan-ip>:8080`, **never 8081**, in bold.
+    5. Run the first scan via the UI or the container's terminal (`haversack scan`).
+    6. Back up with `haversack db backup` in the web container's terminal.
+    7. Update: in the Project, pull the latest image and rebuild or restart.
+
+    It ends with a short "If the UGOS app can't do X" section: `docker compose -f … up -d` over SSH runs the same file.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_deploy_files.py`. Parse the files with `tomllib`, plus `yaml` if it is available; otherwise use plain-text assertions. Do not add a dependency.
   - `test_compose_sources_read_only`: every bind-mount line targeting `/sources/` ends `:ro`.
   - `test_compose_no_personal_values`: `compose.yaml`, `haversack.docker.toml` and `docs/deploy.md` contain no `@` except in `example.com` addresses, and no drive letters matching `[A-Z]:[\\/]`.
   - `test_docker_config_loads`: `load_config(Path("deploy/haversack.docker.toml"))` succeeds with `data_dir == Path("/data")` on POSIX. On Windows, compare `as_posix()` endings. Root names are `{"nas", "consolidated"}`, and `access is None`.
   - `test_tunnel_target_warning`: `docs/deploy.md` contains `never 8081`.
+  - `test_compose_placeholders_only`: `compose.yaml` contains no `${`. Every `image:`, every `/sources/` bind-mount host side, and `user:`, `HAVERSACK_ACCESS_TEAM_DOMAIN`, `HAVERSACK_ACCESS_AUDIENCE` and `HAVERSACK_OWNER_EMAILS` contain `CHANGE_ME`.
 - [ ] **Step 2:** Run them. Expected: FAIL (missing files).
 - [ ] **Step 3:** Write the files. `.dockerignore` excludes:
   - `.git`, `.venv`, `node_modules`, `frontend/dist`;
@@ -314,7 +316,7 @@
   - `.superpowers`, `.claude`;
   - `docs`, `tests`.
 - [ ] **Step 4:** Run `uv run pytest -q`. Expected: all pass. There is no local Docker on the PC; Task 6's CI builds and runs the image.
-- [ ] **Step 5:** Commit `feat(deploy): Dockerfile, Portainer compose stack and deploy guide`.
+- [ ] **Step 5:** Commit `feat(deploy): Dockerfile, UGOS compose project and deploy guide`.
 
 ### Task 6: CI: tests, multi-arch image, smoke test, ghcr push
 
@@ -328,13 +330,17 @@
   - **Permissions:** `contents: read`, plus `packages: write` on the image job only.
   - **Jobs:**
     1. `test` on ubuntu-latest: `astral-sh/setup-uv`, `uv sync`, `uv run pytest -q`, then Node 24 with `npm ci`, `npm test -- --run` and `npm run build` in `frontend/`.
-    2. `image`, which needs `test`:
-       - setup-qemu, setup-buildx;
-       - build amd64 with `load: true`, tagged `haversack:smoke`;
-       - run `deploy/smoke.sh haversack:smoke`;
-       - then, only on push events (not PRs), log in to ghcr with `GITHUB_TOKEN` and build-push `linux/amd64,linux/arm64`;
-       - tags come from `docker/metadata-action`: `latest` on main, the git tag name, and `sha-<short>`;
-       - the image name is `ghcr.io/${{ github.repository_owner }}/haversack`, lowercased.
+    2. `image`, which needs `test`. It is a matrix over `{platform: linux/amd64, runner: ubuntu-24.04}` and `{platform: linux/arm64, runner: ubuntu-24.04-arm}`, with no QEMU:
+       - setup-buildx;
+       - build with `load: true`, tagged `haversack:smoke`;
+       - run `deploy/smoke.sh haversack:smoke`, so the ARM image itself is smoke-tested;
+       - then, only on push events (not PRs), log in to ghcr with `GITHUB_TOKEN` and push by digest (`outputs: type=image,push-by-digest=true,name-canonical=true,push=true`);
+       - upload the digest as an artifact.
+
+       This is the documented docker/build-push-action multi-platform pattern.
+    3. `merge`, which needs `image` and runs only on push events. It downloads the digests and runs `docker buildx imagetools create` with tags from `docker/metadata-action`: `latest` on main, the git tag name, and `sha-<short>`.
+       - The image name is `ghcr.io/${{ github.repository_owner }}/haversack`, lowercased.
+       - Workflows from fork PRs never get `packages: write`; push steps are guarded by `github.event_name == 'push'`.
   - **`deploy/smoke.sh IMAGE`** uses a temp dir and named containers, cleaned up on exit, and exits non-zero on any failed check:
     1. Run the image with `HAVERSACK_ACCESS_TEAM_DOMAIN=smoke.cloudflareaccess.com`, `HAVERSACK_ACCESS_AUDIENCE=smoke`, `HAVERSACK_LAN_OWNER_PORT=8081`, empty `/sources/nas` and `/sources/consolidated` dirs mounted `:ro`, and a fresh volume. Wait up to 60 s for health.
     2. `curl` on `:8080/api/health` → 200.
@@ -348,14 +354,18 @@
     10. Start a second container from the same image with command `haversack worker --once` on the same volume → exit 0.
 
 - [ ] **Step 1:** Write `deploy/smoke.sh` and `ci.yml`.
+- [ ] **Step 1b: [owner OK] Make the repo public.**
+  - Before flipping, re-run the history scan for personal strings (user-profile paths, the NAS hostname, real email, the user's name) over `git rev-list --all`. Expected: no hits other than the GitHub handle and the noreply address.
+  - With the user's explicit OK, run `gh repo edit --visibility public --accept-visibility-change-consequences`, or the user flips it in GitHub settings.
 - [ ] **Step 2:** With the user's OK (pushing is outward-facing), push the branch and open a PR to trigger the `test` and `image` jobs (smoke only, no push). Watch the run with `gh run watch`. Expected: both jobs are green.
 - [ ] **Step 3:** Fix until green. Record each run's duration.
 - [ ] **Step 4:** Commit `ci: tests, multi-arch image build, container smoke test, ghcr publish`. This commit is part of the PR.
 
 ### Task 7: Deploy to the NAS and verify (owner steps marked [owner])
 
-- [ ] **Step 1:** Merge the PR to main once the user OKs it. CI pushes `ghcr.io/<owner>/haversack:latest`. Record the image job time and the arm64 image size.
-- [ ] **Step 2: [owner]** Follow `docs/deploy.md` steps 1–5: PAT and registry, Access app, share paths, stack, tunnel hostname. The controller helps with the values but never types tokens.
+- [ ] **Step 1:** Merge the PR to main once the user OKs it. CI pushes `ghcr.io/<owner>/haversack:latest`. Record the image job time per architecture and the arm64 image size.
+- [ ] **Step 1b: [owner]** If the new ghcr package shows as private, set it to Public under Package settings → Change visibility. Check by pulling anonymously: `docker manifest inspect` in CI, or `curl` the ghcr token endpoint without credentials.
+- [ ] **Step 2: [owner]** Follow `docs/deploy.md` steps 1–4: Access app, share paths and ids, UGOS Project with placeholders replaced, tunnel hostname. The controller helps with the values but never types tokens or secrets.
 - [ ] **Step 3: Baseline before scanning.** From the PC, read-only, record the file count, total bytes and newest write for:
   - `M:\Consolidated\S-3D Printing\D&D\Monsters\Behir` (expected 23 files, 598,205,130 bytes);
   - one `X:\` folder chosen by the controller.
