@@ -24,6 +24,8 @@ export type InboxActionIn = components['schemas']['InboxActionIn']
 export type AddFiles = components['schemas']['AddFilesOut']
 
 export const BUSY_MESSAGE = 'Haversack is busy right now. Try again in a moment.'
+export const OWNER_ONLY_MESSAGE = 'Not allowed: the inbox is for the owner only.'
+const OWNER_REQUIRED_DETAIL = 'Owner access required' // require_owner's 403; the guards' 403s say why
 
 /** A failed API call: `status` is the HTTP status, the message is fit to show. */
 export class ApiError extends Error {
@@ -42,8 +44,12 @@ export async function unwrap<T>(p: Promise<{ data?: T; error?: unknown; response
   const status = response.status
   if (status >= 500) throw new ApiError(BUSY_MESSAGE, status)
   if (status === 401) throw new ApiError('Login required. Open Haversack through its Cloudflare address.', status)
-  if (status === 403) throw new ApiError('Not allowed: the inbox is for the owner only.', status)
   const detail = (error as { detail?: unknown } | undefined)?.detail
+  if (status === 403) {
+    if (typeof detail === 'string' && detail && detail !== OWNER_REQUIRED_DETAIL)
+      throw new ApiError(`Not allowed: ${detail}.`, status)
+    throw new ApiError(OWNER_ONLY_MESSAGE, status)
+  }
   if (typeof detail === 'string') throw new ApiError(detail, status)
   if (Array.isArray(detail)) throw new ApiError(detail.map((d: { msg?: string }) => d.msg ?? String(d)).join('; '), status)
   throw new ApiError(`Request failed (${status})`, status)

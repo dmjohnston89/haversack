@@ -99,6 +99,7 @@ let addFiles: unknown[] = []
 let gone = new Set<number>() // rows an accept, ignore or merge took out of the candidate list
 let detailOverride: unknown = null
 let listStatus = 200
+let listDetail = 'Owner access required'
 let actionGate: Promise<void> | null = null
 
 function json(body: unknown, status = 200) {
@@ -110,6 +111,7 @@ function mockApi(role: 'owner' | 'viewer' = 'owner') {
   gone = new Set()
   detailOverride = null
   listStatus = 200
+  listDetail = 'Owner access required'
   actionGate = null
   vi.stubGlobal(
     'fetch',
@@ -134,7 +136,7 @@ function mockApi(role: 'owner' | 'viewer' = 'owner') {
       if (p === '/api/inbox/1') return json(detailOverride ?? detail)
       if (p.startsWith('/api/inbox/')) return json({ ...detail, id: Number(p.split('/').pop()), suggestions: [] })
       if (p === '/api/inbox') {
-        if (listStatus !== 200) return json({ detail: 'owner only' }, listStatus)
+        if (listStatus !== 200) return json({ detail: listDetail }, listStatus)
         const min = Number(url.searchParams.get('min_conf') ?? '0')
         const items = ROWS.filter((r) => r.confidence >= min && !gone.has(r.id))
         return json({ total: items.length, page: 1, page_size: 100, items })
@@ -270,6 +272,15 @@ describe('Inbox page', () => {
     await userEvent.click(within(banner.closest('li') as HTMLElement).getByRole('button', { name: 'Accept' }))
     await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
     expect(posts('/api/inbox/actions')[0].body).toEqual({ action: 'accept_add_files', ids: [], suggestion_id: 31 })
+  })
+
+  it('dismisses a pending add_files suggestion from its banner', async () => {
+    addFiles = [{ suggestion_id: 31, model_id: 40, model_name: 'Wyvern', files: 2, explanation: 'same model name' }]
+    wrap(<Inbox />)
+    const banner = await screen.findByText('Add 2 files to accepted model Wyvern')
+    await userEvent.click(within(banner.closest('li') as HTMLElement).getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
+    expect(posts('/api/inbox/actions')[0].body).toEqual({ action: 'reject_add_files', ids: [], suggestion_id: 31 })
   })
 })
 
@@ -447,10 +458,41 @@ describe('Inbox page: selection, shortcuts and dialogs', () => {
     expect(await within(panel).findByText('Add 1 file to accepted model Behir')).toBeInTheDocument()
   })
 
+  it('dismisses the add-files suggestion from the detail banner', async () => {
+    detailOverride = {
+      ...detail,
+      status: 'accepted',
+      suggestions: [
+        {
+          id: 8,
+          field: 'add_files',
+          value: { file_ids: [5], variants: [] },
+          confidence: 0.8,
+          rule_id: 1,
+          explanation: 'same model name',
+          status: 'pending',
+        },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await within(panel).findByText('Add 1 file to accepted model Behir')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
+    expect(posts('/api/inbox/actions')[0].body).toEqual({ action: 'reject_add_files', ids: [], suggestion_id: 8 })
+  })
+
   it('says why the list failed for a 403', async () => {
     listStatus = 403
     wrap(<Inbox />)
     expect(await screen.findByText('Not allowed: the inbox is for the owner only.')).toBeInTheDocument()
+  })
+
+  it("shows the server's reason for a 403 that is not the owner check", async () => {
+    listStatus = 403
+    listDetail = 'Host not allowed'
+    wrap(<Inbox />)
+    expect(await screen.findByText('Not allowed: Host not allowed.')).toBeInTheDocument()
   })
 })
 

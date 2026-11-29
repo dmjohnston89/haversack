@@ -296,3 +296,9 @@
     flex: 1 1 45%;
   }
 }
+
+.bannerActions {
+  display: flex;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}

@@ -358,18 +358,32 @@ export default function Inbox() {
                 <span className={styles.bannerText}>{`Add ${plural(a.files, 'file')} to accepted model ${a.model_name}`}</span>
                 {a.explanation && <div className={styles.bannerWhy}>{a.explanation}</div>}
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  run(
-                    () => postInboxAction({ action: 'accept_add_files', ids: [], suggestion_id: a.suggestion_id }),
-                    `Added ${plural(a.files, 'file')} to ${a.model_name}.`,
-                  )
-                }
-              >
-                Accept
-              </button>
+              <span className={styles.bannerActions}>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    run(
+                      () => postInboxAction({ action: 'accept_add_files', ids: [], suggestion_id: a.suggestion_id }),
+                      `Added ${plural(a.files, 'file')} to ${a.model_name}.`,
+                    )
+                  }
+                >
+                  Accept
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    run(
+                      () => postInboxAction({ action: 'reject_add_files', ids: [], suggestion_id: a.suggestion_id }),
+                      `Dismissed the new files for ${a.model_name}.`,
+                    )
+                  }
+                >
+                  Dismiss
+                </button>
+              </span>
             </li>
           ))}
         </ul>

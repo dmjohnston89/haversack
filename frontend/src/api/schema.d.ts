@@ -432,7 +432,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "accept" | "set_field" | "merge" | "split" | "ignore" | "accept_add_files";
+            action: "accept" | "set_field" | "merge" | "split" | "ignore" | "accept_add_files" | "reject_add_files";
             /**
              * Ids
              * @default []

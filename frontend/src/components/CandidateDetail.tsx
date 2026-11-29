@@ -126,15 +126,29 @@ function Detail({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
           <span>
             {`Add ${plural((addFiles.value as { file_ids?: number[] } | null)?.file_ids?.length ?? 0, 'file')} to accepted model ${d.name}`}
           </span>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(() => postInboxAction({ action: 'accept_add_files', ids: [], suggestion_id: addFiles.id }), 'Files added.')
-            }
-          >
-            Accept
-          </button>
+          <span className={styles.bannerActions}>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                run(() => postInboxAction({ action: 'accept_add_files', ids: [], suggestion_id: addFiles.id }), 'Files added.')
+              }
+            >
+              Accept
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                run(
+                  () => postInboxAction({ action: 'reject_add_files', ids: [], suggestion_id: addFiles.id }),
+                  'Suggestion dismissed.',
+                )
+              }
+            >
+              Dismiss
+            </button>
+          </span>
         </div>
       )}
 
