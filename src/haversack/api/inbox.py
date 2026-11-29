@@ -320,6 +320,11 @@ def inbox_action(body: schemas.InboxActionIn, session: SessionDep) -> schemas.In
         batch_id, new_id = _run(session, actions.split, body.ids[0], variant_ids=body.variant_ids,
                                 file_ids=body.file_ids)
         return schemas.InboxActionOut(batch_id=batch_id, model_id=new_id)
+    if body.action == "set_support" and body.file_ids:
+        if len(body.ids) != 1 or body.variant_ids or not isinstance(body.value, str):
+            raise HTTPException(422, "set_support on files takes one model id, file ids and a support value")
+        return schemas.InboxActionOut(
+            batch_id=_run(session, actions.set_file_support, body.ids[0], body.file_ids, body.value))
     if body.action == "set_support":
         if len(body.ids) != 1 or len(body.variant_ids) != 1 or not isinstance(body.value, str):
             raise HTTPException(422, "set_support takes one model id, one variant id and a support value")

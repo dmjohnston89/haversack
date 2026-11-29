@@ -279,6 +279,20 @@ describe('Inbox page', () => {
     expect(sheetClass()).toBe(closed)
   })
 
+  it('marks ticked files with a support state', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    const mark = await within(panel).findByRole('button', { name: 'Mark ticked files as' })
+    expect(mark).toBeDisabled()
+    await userEvent.click(within(panel).getAllByRole('checkbox', { name: 'Select file Behir_Body.stl' })[0])
+    await userEvent.selectOptions(within(panel).getByRole('combobox', { name: 'Support to mark ticked files as' }), 'unsupported')
+    await userEvent.click(mark)
+    await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
+    expect(posts('/api/inbox/actions')[0].body).toEqual({
+      action: 'set_support', ids: [1], file_ids: [201], value: 'unsupported',
+    })
+  })
+
   it('posts undo', async () => {
     wrap(<Inbox />)
     await screen.findByRole('row', { name: /Behir/ })
