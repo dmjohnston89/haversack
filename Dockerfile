@@ -12,12 +12,42 @@ RUN npm run build
 # Stage 2: Python runtime.
 FROM python:3.12-slim AS runtime
 
+# 7-Zip unpacks 7z and rar archives (and multi-part sets). The build fails unless a 7-Zip binary has the
+# Rar5 decompression codec: the Codecs section of `<bin> i` is checked, not the Formats section, which
+# lists Rar even when the codec is missing. Debian's `7zip` leaves out the unRAR-licensed codec when built
+# without it; the non-free `7zip-rar` then supplies it as a plugin, which only the plugin-capable `7z`
+# loads (the standalone `7zz` may not). HAVERSACK_7Z_BIN points at whichever binary passes; the full
+# `<bin> i` output is printed in the build log.
+RUN set -eu; \
+    has_rar5() { "$1" i | awk '/^Codecs:/{c=1} c&&/Rar5/{f=1} END{exit !f}'; }; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends 7zip; \
+    echo "---- 7zz i"; 7zz i || true; \
+    if has_rar5 7zz; then \
+        bin=7zz; \
+    else \
+        sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends 7zip-rar; \
+        echo "---- 7z i"; 7z i || true; \
+        if has_rar5 7z; then bin=7z; else echo "neither 7zz nor 7z has the Rar5 codec" >&2; exit 1; fi; \
+    fi; \
+    ln -s "$(command -v "$bin")" /usr/local/bin/haversack-7z; \
+    echo "HAVERSACK_7Z_BIN -> $bin"; \
+    echo "---- haversack-7z i"; /usr/local/bin/haversack-7z i || true; \
+    if ! has_rar5 /usr/local/bin/haversack-7z; then \
+        echo "the Rar5 codec is lost when $bin runs through the symlink" >&2; exit 1; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*
+ENV HAVERSACK_7Z_BIN=/usr/local/bin/haversack-7z
+
 COPY --from=ghcr.io/astral-sh/uv:0.11.15 /uv /uvx /bin/
 
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_NO_CACHE=1 \
     PYTHONUNBUFFERED=1 \
+    LANG=C.UTF-8 \
     PATH="/app/.venv/bin:$PATH" \
     HAVERSACK_CONFIG=/data/haversack.toml \
     HAVERSACK_FRONTEND_DIST=/app/frontend/dist

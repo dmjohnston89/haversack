@@ -41,4 +41,9 @@ def init_db(config: Config) -> Engine:
     url = engine.url.render_as_string(hide_password=False).replace("%", "%%")
     cfg.set_main_option("sqlalchemy.url", url)
     command.upgrade(cfg, "head")
+    from haversack.intake.rules import sync_builtin_rules  # local import: intake imports db.models
+
+    with Session(engine) as session:
+        sync_builtin_rules(session)
+        session.commit()
     return engine

@@ -32,7 +32,7 @@ def client(tmp_path, lan_app):
         scan_root(s, cfg, "b")
         hash_pending(s, cfg, mode="candidates")
     engine.dispose()
-    with TestClient(lan_app(cfg)) as c:
+    with TestClient(lan_app(cfg), base_url="http://127.0.0.1") as c:
         yield c
 
 
@@ -118,7 +118,7 @@ def test_spa_fallback(tmp_path, monkeypatch, lan_app):
     make_tree(dist, {"index.html": b"<html>app</html>", "assets/app.js": b"console.log(1)"})
     monkeypatch.setenv("HAVERSACK_FRONTEND_DIST", str(dist))
     cfg = Config(data_dir=tmp_path / "data", roots=[], leftover_patterns=[])
-    with TestClient(lan_app(cfg)) as c:
+    with TestClient(lan_app(cfg), base_url="http://127.0.0.1") as c:
         assert c.get("/").text == "<html>app</html>"
         assert c.get("/some/route").text == "<html>app</html>"
         assert c.get("/assets/app.js").text == "console.log(1)"

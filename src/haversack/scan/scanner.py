@@ -7,10 +7,15 @@ from datetime import datetime, timezone
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from haversack.archives.extract import volume_role
 from haversack.config import Config
 from haversack.db.models import Location, ScanRun, SourceRoot
 from haversack.kinds import kind_for_ext
 from haversack.sources.readonly import RootUnavailable, iter_entries, matches_any
+
+def rel_name(rel_path: str) -> str:
+    return rel_path.rsplit("/", 1)[-1]
+
 
 COMMIT_EVERY = 1000
 MAX_ERROR_LOG_LINES = 200
@@ -25,6 +30,7 @@ class ScanStats:
     unchanged: int = 0
     missing: int = 0
     errors: int = 0
+    archives_touched: int = 0  # new or changed archive files; the worker queues an unpack job
 
 
 def sync_roots(session: Session, config: Config) -> None:
@@ -108,13 +114,25 @@ def scan_root(
     # Reconciled rows wait here until the commit point, so no write transaction stays open while walking.
     new_rows: list[Location] = []
     updates: list[dict] = []
+    stale_archive_paths: list[str] = []  # rel_paths whose unpacked members are stale until the next unpack
+
+    def retire_members(rel_paths: list[str]) -> None:
+        """Mark every member row (nested ones included) under these archive paths missing."""
+        if rel_paths:
+            session.execute(
+                update(Location)
+                .where(Location.root_id == root_id, Location.rel_path.in_(rel_paths), Location.member_path.is_not(None))
+                .values(missing=True)
+            )
 
     def write_pending() -> None:
         session.add_all(new_rows)
         if updates:
             session.execute(update(Location), updates)  # executemany, by primary key
+        retire_members(stale_archive_paths)
         new_rows.clear()
         updates.clear()
+        stale_archive_paths.clear()
 
     status = "failed"
     try:
@@ -122,6 +140,8 @@ def scan_root(
             stats.seen += 1
             rel = entry.rel_path
             kind = kind_for_ext(entry.ext)
+            # parts of a split set (".7z.001", ".r00") are kind "other" but still start / retire unpacking
+            archive_like = kind == "archive" or volume_role(rel_name(entry.rel_path)) != "single"
             prio = _priority_for(rel, root_cfg.priority, overrides)
             leftover = matches_any(rel, config.leftover_patterns)
             row = existing.get(rel)
@@ -132,18 +152,25 @@ def scan_root(
                     priority=prio, first_seen=started, last_seen=started, missing=False,
                 ))
                 stats.new += 1
+                stats.archives_touched += archive_like
             else:
                 lid, size, mtime, _missing, old_prio, old_left = row
                 seen_ids.add(lid)
                 values: dict = {"id": lid, "last_seen": started, "missing": False}
                 if size == entry.size and mtime == entry.mtime_ns:
                     stats.unchanged += 1
+                    if _missing and archive_like:  # came back: its members must be revived by an unpack
+                        stats.archives_touched += 1
                 else:
                     values.update(
                         size=entry.size, mtime_ns=entry.mtime_ns, ext=entry.ext, kind=kind,
                         quick_fp=None, file_id=None, error=None,
+                        unpack_error=None, unpack_retryable=False, unpack_attempted_at=None,
                     )
                     stats.changed += 1
+                    if archive_like:
+                        stats.archives_touched += 1
+                        stale_archive_paths.append(rel)
                 if old_prio != prio:
                     values["priority"] = prio
                 if old_left != leftover:
@@ -161,9 +188,11 @@ def scan_root(
             lid for rel, (lid, _s, _m, missing, _p, _l) in existing.items()
             if lid not in seen_ids and not missing and not _under_errored(rel, error_paths)
         ]
+        rel_by_id = {v[0]: rel for rel, v in existing.items()}
         for i in range(0, len(to_mark), _MISSING_CHUNK):
             chunk = to_mark[i : i + _MISSING_CHUNK]
             session.execute(update(Location).where(Location.id.in_(chunk)).values(missing=True))
+            retire_members([rel_by_id[lid] for lid in chunk])
         stats.missing = len(to_mark)
         status = "ok"
     except RootUnavailable:

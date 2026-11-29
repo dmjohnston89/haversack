@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from haversack.db.types import UTCDateTime
@@ -61,6 +61,10 @@ class Location(Base):
     last_seen: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     missing: Mapped[bool] = mapped_column(Boolean, default=False)
     error: Mapped[str | None] = mapped_column(Text)
+    # Unpack outcome of an archive Location; kept apart from `error` because hashing resets that one.
+    unpack_error: Mapped[str | None] = mapped_column(Text)
+    unpack_retryable: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    unpack_attempted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
     __table_args__ = (
         # SQLite treats NULLs as distinct, so COALESCE member_path to make (root, path, NULL) unique.
@@ -151,3 +155,169 @@ class ConsolidationItem(Base):
         Index("uq_consolidation_item_plan_root_path", plan_id, root, rel_path, unique=True),
         Index("ix_consolidation_item_plan_status", plan_id, status),
     )
+
+
+MODEL_STATUSES = ("candidate", "accepted", "ignored")
+SUPPORT_STATES = ("presupported", "unsupported", "unknown")
+SUGGESTION_STATUSES = ("pending", "accepted", "rejected", "superseded")
+RULE_KINDS = (
+    "variant_token",
+    "noise_token",
+    "part_token",
+    "normalize",
+    "path_rule",
+    "creator_alias",
+    "category_keyword",
+)
+RULE_ORIGINS = ("builtin", "seed", "correction")
+
+
+class Creator(Base):
+    __tablename__ = "creator"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String, unique=True)
+    url: Mapped[str | None] = mapped_column(String)
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class CreatorAlias(Base):
+    __tablename__ = "creator_alias"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    creator_id: Mapped[int] = mapped_column(ForeignKey("creator.id", ondelete="CASCADE"))
+    pattern: Mapped[str] = mapped_column(String)
+    pattern_type: Mapped[str] = mapped_column(String, default="exact")  # exact | prefix | regex
+    source: Mapped[str] = mapped_column(String, default="seed")  # seed | correction
+
+
+class Release(Base):
+    __tablename__ = "release"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    creator_id: Mapped[int | None] = mapped_column(ForeignKey("creator.id"))
+    title: Mapped[str] = mapped_column(String)
+    date_hint: Mapped[str | None] = mapped_column(String)
+    purchased: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class Category(Base):
+    __tablename__ = "category"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("category.id"))
+    name: Mapped[str] = mapped_column(String)
+
+
+class Model(Base):
+    __tablename__ = "model"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String)
+    creator_id: Mapped[int | None] = mapped_column(ForeignKey("creator.id"))
+    release_id: Mapped[int | None] = mapped_column(ForeignKey("release.id"))
+    print_type: Mapped[str | None] = mapped_column(String)  # resin | fdm | either
+    purchased: Mapped[bool | None] = mapped_column(Boolean)
+    notes: Mapped[str | None] = mapped_column(Text)
+    thumbnail_file_id: Mapped[int | None] = mapped_column(ForeignKey("file.id"))
+    status: Mapped[str] = mapped_column(String, default="candidate")  # see MODEL_STATUSES
+    pinned_fields: Mapped[list] = mapped_column(JSON, default=list)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    # "<root>|<normalized release/creator prefix>|<normalized model name>"
+    scope_key: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (Index("ix_model_scope_key", scope_key), Index("ix_model_status", status))
+
+
+class Variant(Base):
+    __tablename__ = "variant"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_id: Mapped[int] = mapped_column(ForeignKey("model.id", ondelete="CASCADE"))
+    support: Mapped[str] = mapped_column(String, default="unknown")  # see SUPPORT_STATES
+    scale_mm: Mapped[int | None] = mapped_column(Integer)
+    edition: Mapped[str | None] = mapped_column(String)
+
+    __table_args__ = (Index("ix_variant_model_id", model_id),)
+
+
+class VariantFile(Base):
+    __tablename__ = "variant_file"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    variant_id: Mapped[int] = mapped_column(ForeignKey("variant.id", ondelete="CASCADE"))
+    file_id: Mapped[int] = mapped_column(ForeignKey("file.id"))
+    part: Mapped[str | None] = mapped_column(String)
+    format: Mapped[str | None] = mapped_column(String)
+    location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+
+    __table_args__ = (
+        Index("uq_variant_file_variant_file", variant_id, file_id, unique=True),
+        Index("ix_variant_file_file_id", file_id),
+    )
+
+
+class Rule(Base):
+    __tablename__ = "rule"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String)  # see RULE_KINDS
+    payload: Mapped[dict] = mapped_column(JSON)
+    origin: Mapped[str] = mapped_column(String)  # see RULE_ORIGINS
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+    __table_args__ = (
+        # One builtin rule per (kind, name); correction/seed rules are not constrained.
+        Index(
+            "uq_rule_builtin_kind_name",
+            kind,
+            func.json_extract(payload, "$.name"),
+            unique=True,
+            sqlite_where=text("origin = 'builtin'"),
+        ),
+    )
+
+
+class Suggestion(Base):
+    __tablename__ = "suggestion"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_id: Mapped[int] = mapped_column(ForeignKey("model.id", ondelete="CASCADE"))
+    field: Mapped[str] = mapped_column(String)  # "add_files" carries {"file_ids": [...], "variant": {...}}
+    value: Mapped[dict | list | str | int | float | None] = mapped_column(JSON)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    rule_id: Mapped[int | None] = mapped_column(ForeignKey("rule.id"))
+    explanation: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String, default="pending")  # see SUGGESTION_STATUSES
+
+    __table_args__ = (Index("ix_suggestion_model_status", model_id, status),)
+
+
+class InboxBatch(Base):
+    """One bulk inbox action, with enough state to undo it."""
+
+    __tablename__ = "inbox_batch"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    action: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    snapshot: Mapped[dict | None] = mapped_column(JSON)
+
+
+class Correction(Base):
+    __tablename__ = "correction"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    model_id: Mapped[int | None] = mapped_column(ForeignKey("model.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String)
+    field: Mapped[str | None] = mapped_column(String)
+    before: Mapped[dict | list | str | int | float | None] = mapped_column(JSON)
+    after: Mapped[dict | list | str | int | float | None] = mapped_column(JSON)
+    suggestion_id: Mapped[int | None] = mapped_column(ForeignKey("suggestion.id", ondelete="SET NULL"))
+    rule_id: Mapped[int | None] = mapped_column(ForeignKey("rule.id", ondelete="SET NULL"))
+    batch_id: Mapped[int | None] = mapped_column(ForeignKey("inbox_batch.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)

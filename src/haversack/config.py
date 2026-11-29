@@ -14,6 +14,8 @@ ROOT_KINDS: tuple[str, ...] = get_args(RootKind)
 DEFAULT_DATA_DIR = ".haversack-data"
 DEFAULT_LEFTOVER_PATTERNS = ["_cleanup/**", "_review/**", "Uploaded/**"]
 DEFAULT_MIN_DUP_SIZE = 4096
+DEFAULT_MAX_UNPACK_BYTES = 20 * 1024**3
+DEFAULT_MIN_FREE_BYTES = 10 * 1024**3
 
 
 @dataclass
@@ -44,6 +46,14 @@ class ConsolidateConfig:
 
 
 @dataclass(frozen=True)
+class InboxScope:
+    """A part of a root whose files the import inbox groups: `prefix` is a folder path ("" = the whole root)."""
+
+    root: str  # name of a [[roots]] entry
+    prefix: str = ""
+
+
+@dataclass(frozen=True)
 class AccessConfig:
     team_domain: str  # bare hostname, e.g. example.cloudflareaccess.com
     audience: str
@@ -64,14 +74,27 @@ class Config:
     leftover_patterns: list[str]
     db_path: Path | None = None
     min_dup_size: int = DEFAULT_MIN_DUP_SIZE  # smaller files never form duplicate groups
+    max_unpack_bytes: int = DEFAULT_MAX_UNPACK_BYTES  # per-archive extraction cap
+    min_free_bytes: int = DEFAULT_MIN_FREE_BYTES  # extraction never leaves less free on the data volume
     consolidate: ConsolidateConfig | None = None
     access: AccessConfig | None = None
     owner_emails: tuple[str, ...] = ()  # lowercased, stripped
     lan_owner_port: int | None = None
+    lan_allowed_hosts: tuple[str, ...] = ()  # extra Host names the LAN port accepts, lowercased, no ports
+    inbox_scopes: list[InboxScope] = field(default_factory=list)  # as configured; see all_inbox_scopes
 
     def __post_init__(self) -> None:
         if self.db_path is None:
             self.db_path = self.data_dir / "haversack.db"
+
+    def all_inbox_scopes(self) -> list[InboxScope]:
+        """The configured scopes plus every root of kind "import" (whole root), without duplicates."""
+        scopes = list(dict.fromkeys(self.inbox_scopes))
+        for root in self.roots:
+            whole = InboxScope(root.name)
+            if root.kind == "import" and whole not in scopes:
+                scopes.append(whole)
+        return scopes
 
 
 def _parse_root(raw: dict) -> RootConfig:
@@ -158,6 +181,20 @@ def _parse_consolidate(raw: dict, base: str, roots: list[RootConfig]) -> Consoli
     return ConsolidateConfig(target=target, sources=sources)
 
 
+def _parse_inbox(raw: dict, roots: list[RootConfig]) -> list[InboxScope]:
+    root_names = {r.name for r in roots}
+    scopes: list[InboxScope] = []
+    for item in raw.get("scopes", []):
+        root = item.get("root")
+        if root not in root_names:
+            raise ValueError(f"inbox scope: unknown root {root!r} (not in [[roots]])")
+        prefix = str(item.get("prefix", "")).replace("\\", "/").strip("/")
+        if any(part in (".", "..") for part in prefix.split("/")):
+            raise ValueError(f"inbox scope {root!r}: prefix {prefix!r} must not contain '.' or '..'")
+        scopes.append(InboxScope(root=root, prefix=prefix))
+    return scopes
+
+
 def _env(name: str) -> str | None:
     """An environment variable, with unset and empty both meaning None."""
     return os.environ.get(name) or None
@@ -167,6 +204,12 @@ def _parse_emails(values) -> tuple[str, ...]:
     if isinstance(values, str):
         raise ValueError("owner_emails must be a list of email addresses")
     return tuple(e for e in (str(v).strip().lower() for v in values) if e)
+
+
+def _parse_hosts(values) -> tuple[str, ...]:
+    if isinstance(values, str):
+        raise ValueError("lan_allowed_hosts must be a list of host names")
+    return tuple(h for h in (str(v).strip().lower() for v in values) if h)
 
 
 def _parse_port(value) -> int | None:
@@ -222,17 +265,24 @@ def load_config(path: Path | None = None) -> Config:
     env_emails = _env("HAVERSACK_OWNER_EMAILS")
     owner_emails = _parse_emails(env_emails.split(",") if env_emails else raw.get("owner_emails", []))
     lan_owner_port = _parse_port(_env("HAVERSACK_LAN_OWNER_PORT") or raw.get("lan_owner_port"))
+    env_hosts = _env("HAVERSACK_LAN_ALLOWED_HOSTS")
+    lan_allowed_hosts = _parse_hosts(env_hosts.split(",") if env_hosts else raw.get("lan_allowed_hosts", []))
     access = _parse_access(raw.get("access", {}))
+    inbox_scopes = _parse_inbox(raw.get("inbox", {}), roots)
     config = Config(
         data_dir=data_dir,
         roots=roots,
         leftover_patterns=list(raw.get("leftover_patterns", DEFAULT_LEFTOVER_PATTERNS)),
         db_path=db_path,
         min_dup_size=int(raw.get("min_dup_size", DEFAULT_MIN_DUP_SIZE)),
+        max_unpack_bytes=int(raw.get("max_unpack_bytes", DEFAULT_MAX_UNPACK_BYTES)),
+        min_free_bytes=int(raw.get("min_free_bytes", DEFAULT_MIN_FREE_BYTES)),
         consolidate=consolidate,
         access=access,
         owner_emails=owner_emails,
         lan_owner_port=lan_owner_port,
+        lan_allowed_hosts=lan_allowed_hosts,
+        inbox_scopes=inbox_scopes,
     )
     _check_paths(config, base)
     return config

@@ -12,6 +12,8 @@ from fastapi.staticfiles import StaticFiles
 
 from haversack import __version__
 from haversack.api.auth import AccessVerifier
+from haversack.api.guards import GuardMiddleware
+from haversack.api.inbox import router as inbox_router
 from haversack.api.routes import router
 from haversack.config import Config, load_config
 from haversack.db.engine import init_db, session_factory
@@ -65,7 +67,9 @@ def create_app(config: Config, mode: Mode) -> FastAPI:
     app.state.mode = mode
     if mode == "tunnel":
         app.state.verifier = AccessVerifier(config.access)
+    app.add_middleware(GuardMiddleware)
     app.include_router(router)
+    app.include_router(inbox_router)  # owner only
 
     dist = _frontend_dist()
     if dist is not None:

@@ -2,14 +2,17 @@
 
 Phase 1 fingerprints every Location lacking a `quick_fp`. Phase 2 full-hashes Locations
 of at least `config.min_dup_size` bytes sharing `(size, quick_fp)` with another one.
-Phase 3 (`mode="all"`) full-hashes the rest.
+Phase 3 (`mode="all"`) full-hashes the rest; with `full_where` it full-hashes the rest of just the
+Locations matching that clause (the import-inbox scopes), whatever the mode.
 
 Source reads happen with no write transaction open: results are collected in memory and
 applied together, then committed in batches, so an interrupted run resumes where it stopped
 and other writers (API, worker, scans) are never blocked by slow source I/O.
-Source files are read only through `quick_fp` / `full_hash` (both use `open_ro`).
+Source files are read only through `quick_fp` / `full_hash` (both use `open_ro`). Archive members
+(`member_path` set) are read the same way from `<data_dir>/cache/archives/<archive hash>/`.
 """
 
+import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,10 +21,12 @@ from typing import Literal
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from haversack.archives.paths import member_cache_path
 from haversack.config import Config
 from haversack.db.models import File, Location, SourceRoot
 from haversack.scan.hashing import CHUNK, full_hash, quick_fp
 
+logger = logging.getLogger("haversack.hasher")
 COMMIT_EVERY_FILES = 200
 COMMIT_EVERY_BYTES = 1 << 30
 _QUICK_READ_MAX = 2 * CHUNK
@@ -34,13 +39,13 @@ class HashStats:
     files_created: int = 0
     bytes_read: int = 0
     errors: int = 0
+    members_unresolved: int = 0  # archive members whose archive has no hash yet, so no cache path
 
 
 def _eligible(*extra):
-    """Non-missing, non-member, non-empty Locations on enabled roots."""
+    """Non-missing, non-empty Locations (archive members included) on enabled roots."""
     return and_(
         Location.missing.is_(False),
-        Location.member_path.is_(None),
         Location.size > 0,
         SourceRoot.enabled.is_(True),
         *extra,
@@ -55,14 +60,16 @@ def _error(exc: OSError) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def hash_pending(
+def _hash_pending(
     session: Session,
     config: Config,
     mode: Literal["candidates", "all"] = "candidates",
     progress: Callable[[HashStats], None] | None = None,
     should_stop: Callable[[], bool] = lambda: False,
+    full_where=None,
 ) -> HashStats:
     stats = HashStats()
+    unresolved: set[int] = set()  # archive members skipped because their archive has no hash
     # Results read from sources but not yet written: (location, quick_fp, digest, error).
     batch: list[tuple[Location, str | None, str | None, str | None]] = []
     pending_bytes = 0
@@ -125,6 +132,14 @@ def hash_pending(
         for loc_id in ids:
             loc = session.get(Location, loc_id)
             if loc is None:
+                continue
+            if loc.member_path is not None:  # archive member: read from its unpacked copy in the cache
+                cached = member_cache_path(session, config, loc)
+                if cached is not None:
+                    yield loc, cached
+                else:
+                    unresolved.add(loc.id)
+                    stats.members_unresolved = len(unresolved)
                 continue
             root_path = root_paths.get(loc.root_id)
             if root_path is None:  # root added after this run started; next run picks it up
@@ -189,4 +204,21 @@ def hash_pending(
     # Phase 3: everything else.
     if mode == "all":
         full_hash_all(ids_where(Location.file_id.is_(None)))
+    elif full_where is not None:
+        full_hash_all(ids_where(Location.file_id.is_(None), full_where))
+    return stats
+
+
+def hash_pending(
+    session: Session,
+    config: Config,
+    mode: Literal["candidates", "all"] = "candidates",
+    progress: Callable[[HashStats], None] | None = None,
+    should_stop: Callable[[], bool] = lambda: False,
+    full_where=None,
+) -> HashStats:
+    """Hash pending Locations; `full_where` (a SQL clause on Location) also full-hashes every match."""
+    stats = _hash_pending(session, config, mode, progress, should_stop, full_where)
+    if stats.members_unresolved:
+        logger.warning("%d archive member(s) skipped: their archive has no hash yet", stats.members_unresolved)
     return stats

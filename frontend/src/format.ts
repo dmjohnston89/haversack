@@ -18,3 +18,10 @@ export function formatDateTime(iso: string | null | undefined): string {
   const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`)
   return d.toLocaleString()
 }
+
+/** A variant chip's text: "presupported", "unsupported 32mm", "unknown 75mm bust" ("full" edition left out). */
+export function chipLabel(v: { support: string; scale_mm: number | null; edition: string | null }): string {
+  return [v.support, v.scale_mm ? `${v.scale_mm}mm` : null, v.edition && v.edition !== 'full' ? v.edition : null]
+    .filter(Boolean)
+    .join(' ')
+}

@@ -30,9 +30,10 @@ check_eq() {
 http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@" || true; }
 
 # Empty source dirs; the container user (uid 1000) must be able to traverse them.
-mkdir -p "$TMP/nas" "$TMP/consolidated"
-chmod 755 "$TMP" "$TMP/nas" "$TMP/consolidated"
-MOUNTS=(-v "$VOLUME:/data" -v "$TMP/nas:/sources/nas:ro" -v "$TMP/consolidated:/sources/consolidated:ro")
+mkdir -p "$TMP/nas" "$TMP/consolidated" "$TMP/import"
+chmod 755 "$TMP" "$TMP/nas" "$TMP/consolidated" "$TMP/import"
+MOUNTS=(-v "$VOLUME:/data" -v "$TMP/nas:/sources/nas:ro" -v "$TMP/consolidated:/sources/consolidated:ro"
+    -v "$TMP/import:/sources/import:ro")
 
 docker volume create "$VOLUME" >/dev/null
 docker run -d --name "$WEB" \
@@ -98,6 +99,12 @@ else
     fail "/sources/consolidated is mounted read-only"
 fi
 
+if docker exec "$WEB" cat /proc/mounts | awk '$2 == "/sources/import" { n = split($4, o, ","); for (i = 1; i <= n; i++) if (o[i] == "ro") found = 1 } END { exit !found }'; then
+    pass "/sources/import is mounted read-only"
+else
+    fail "/sources/import is mounted read-only"
+fi
+
 if docker exec "$WEB" haversack db backup >/dev/null; then
     pass "haversack db backup exits 0"
 else
@@ -105,6 +112,15 @@ else
 fi
 
 check_eq "container user is uid 1000" 1000 "$(docker exec "$WEB" id -u)"
+
+# Archive unpacking needs the image's 7-Zip binary ($HAVERSACK_7Z_BIN) to have the Rar5 codec
+# (the Codecs section: the Formats section lists Rar even without it).
+if docker exec "$WEB" sh -c '"$HAVERSACK_7Z_BIN" i' 2>/dev/null | awk '/^Codecs:/{c=1} c&&/Rar5/{f=1} END{exit !f}'; then
+    pass "\$HAVERSACK_7Z_BIN has the Rar5 codec"
+else
+    fail "\$HAVERSACK_7Z_BIN has the Rar5 codec"
+    docker exec "$WEB" sh -c 'echo "HAVERSACK_7Z_BIN=$HAVERSACK_7Z_BIN"; "$HAVERSACK_7Z_BIN" i' 2>&1 || true
+fi
 
 # Worker against the same (now initialised) volume.
 if timeout 120 docker run --name "$WORKER" "${MOUNTS[@]}" "$IMAGE" haversack worker --once >/dev/null 2>&1; then

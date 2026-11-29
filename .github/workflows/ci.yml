@@ -19,6 +19,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install 7-Zip (the archive tests need it; they must run, not skip)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y 7zip
+          # Ubuntu's 7zip package ships `7z` (and `7zz` on some releases); use whichever exists.
+          bin=$(command -v 7zz || command -v 7z)
+          echo "HAVERSACK_7Z_BIN=$bin" >> "$GITHUB_ENV"
+          "$bin" i
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run pytest -q

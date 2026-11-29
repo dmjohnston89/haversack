@@ -1,0 +1,472 @@
+# Built-in import-inbox rules. One [[rule]] per rule; `name` is unique within its `kind`.
+# Regexes use TOML literal strings ('...') so backslashes survive; they compile case-insensitively.
+# Rules synced into the DB by name; edit a rule here only by adding a new name (existing rows are never rewritten).
+
+# --- noise tokens: segments that carry no model identity ---
+[[rule]]
+kind = "noise_token"
+name = "noise-supported"
+match = 'literal'
+value = 'Supported'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-unsupported"
+match = 'literal'
+value = 'Unsupported'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-presupported"
+match = 'literal'
+value = 'Presupported'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-pre-supported"
+match = 'literal'
+value = 'Pre-supported'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-stl"
+match = 'literal'
+value = 'STL'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-stls"
+match = 'literal'
+value = 'STLs'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-lys"
+match = 'literal'
+value = 'LYS'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-lychee"
+match = 'literal'
+value = 'Lychee'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-chitubox"
+match = 'literal'
+value = 'Chitubox'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-files"
+match = 'literal'
+value = 'Files'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-models"
+match = 'literal'
+value = 'Models'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-renders"
+match = 'literal'
+value = 'Renders'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-images"
+match = 'literal'
+value = 'Images'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-print-files"
+match = 'literal'
+value = 'Print Files'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-product-thumbnails"
+match = 'regex'
+value = '^product thumbnails?\b.*$'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-scale-mm"
+match = 'regex'
+value = '\d+mm'
+role = 'noise'
+
+# --- bucket tokens: generic grouping folders, not model names ---
+[[rule]]
+kind = "noise_token"
+name = "bucket-heroes"
+match = 'literal'
+value = 'Heroes'
+role = 'bucket'
+
+[[rule]]
+kind = "noise_token"
+name = "bucket-new"
+match = 'literal'
+value = 'New'
+role = 'bucket'
+
+[[rule]]
+kind = "noise_token"
+name = "bucket-misc"
+match = 'literal'
+value = 'Misc'
+role = 'bucket'
+
+[[rule]]
+kind = "noise_token"
+name = "bucket-misc-models"
+match = 'literal'
+value = 'Misc Models'
+role = 'bucket'
+
+[[rule]]
+kind = "noise_token"
+name = "bucket-others"
+match = 'literal'
+value = 'Others'
+role = 'bucket'
+
+[[rule]]
+kind = "noise_token"
+name = "bucket-extras"
+match = 'literal'
+value = 'Extras'
+role = 'bucket'
+
+[[rule]]
+kind = "noise_token"
+name = "bucket-bonus"
+match = 'literal'
+value = 'Bonus'
+role = 'bucket'
+
+# --- variant tokens: support (value -> result), scale, edition ---
+[[rule]]
+kind = "variant_token"
+name = "support-presupported"
+facet = 'support'
+match = 'literal'
+value = 'presupported'
+result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-pre-supported"
+facet = 'support'
+match = 'literal'
+value = 'pre-supported'
+result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-supported"
+facet = 'support'
+match = 'literal'
+value = 'supported'
+result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-unsupported"
+facet = 'support'
+match = 'literal'
+value = 'unsupported'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-no-supports"
+facet = 'support'
+match = 'literal'
+value = 'no supports'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-nosupports"
+facet = 'support'
+match = 'literal'
+value = 'nosupports'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "scale-mm"
+facet = 'scale'
+match = 'regex'
+value = '\b(28|30|32|35|54|75|90|100)\s?mm\b'
+result = 'scale_mm'
+
+[[rule]]
+kind = "variant_token"
+name = "edition-bust"
+facet = 'edition'
+match = 'literal'
+value = 'bust'
+result = 'bust'
+
+[[rule]]
+kind = "variant_token"
+name = "edition-base"
+facet = 'edition'
+match = 'literal'
+value = 'base'
+result = 'base'
+
+[[rule]]
+kind = "variant_token"
+name = "edition-alt"
+facet = 'edition'
+match = 'literal'
+value = 'alt'
+result = 'alt'
+
+[[rule]]
+kind = "variant_token"
+name = "edition-pose"
+facet = 'edition'
+match = 'literal'
+value = 'pose'
+result = 'pose'
+
+# --- part tokens: filename tokens naming a piece of a model ---
+[[rule]]
+kind = "part_token"
+name = "part-body"
+token = 'Body'
+part = 'body'
+
+[[rule]]
+kind = "part_token"
+name = "part-torso"
+token = 'Torso'
+part = 'torso'
+
+[[rule]]
+kind = "part_token"
+name = "part-base"
+token = 'Base'
+part = 'base'
+
+[[rule]]
+kind = "part_token"
+name = "part-head"
+token = 'Head'
+part = 'head'
+
+[[rule]]
+kind = "part_token"
+name = "part-arm-l"
+token = 'Arm_L'
+part = 'arm_left'
+
+[[rule]]
+kind = "part_token"
+name = "part-arm-r"
+token = 'Arm_R'
+part = 'arm_right'
+
+[[rule]]
+kind = "part_token"
+name = "part-left-arm"
+token = 'Left Arm'
+part = 'arm_left'
+
+[[rule]]
+kind = "part_token"
+name = "part-right-arm"
+token = 'Right Arm'
+part = 'arm_right'
+
+[[rule]]
+kind = "part_token"
+name = "part-weapon"
+token = 'Weapon'
+part = 'weapon'
+
+[[rule]]
+kind = "part_token"
+name = "part-shield"
+token = 'Shield'
+part = 'shield'
+
+[[rule]]
+kind = "part_token"
+name = "part-cape"
+token = 'Cape'
+part = 'cape'
+
+[[rule]]
+kind = "part_token"
+name = "part-legs"
+token = 'Legs'
+part = 'legs'
+
+[[rule]]
+kind = "part_token"
+name = "part-tail"
+token = 'Tail'
+part = 'tail'
+
+[[rule]]
+kind = "part_token"
+name = "part-wings"
+token = 'Wings'
+part = 'wings'
+
+# --- normalize rules (spec 8.3 step 1) ---
+[[rule]]
+kind = "normalize"
+name = "url-decode"
+op = 'url_decode'
+
+[[rule]]
+kind = "normalize"
+name = "copy-suffix-paren"
+op = 'copy_suffix'
+pattern = '\s*\(\d+\)$'
+
+[[rule]]
+kind = "normalize"
+name = "copy-suffix-underscore-paren"
+op = 'copy_suffix'
+pattern = '_\(\d+\)$'
+
+[[rule]]
+kind = "normalize"
+name = "copy-suffix-copy"
+op = 'copy_suffix'
+pattern = '\s*-\s*copy$'
+
+[[rule]]
+kind = "normalize"
+name = "site-id"
+op = 'site_id'
+pattern = '\s*#\d+\s*$'
+
+[[rule]]
+kind = "normalize"
+name = "site-id-dash-number"
+op = 'site_id'
+pattern = '\s+-\s+(?!(?:19|20)\d{6}$)\d{6,}$'
+
+[[rule]]
+kind = "normalize"
+name = "archive-suffix"
+op = 'archive_suffix'
+pattern = '(?:\.zip|\.rar|\.7z|_7z)$'
+
+[[rule]]
+kind = "normalize"
+name = "transfer-prefix-airbridge"
+op = 'transfer_prefix'
+pattern = '^myairbridge-'
+
+[[rule]]
+kind = "normalize"
+name = "transfer-prefix-telegram"
+op = 'transfer_prefix'
+pattern = '^telegram downloads$'
+
+[[rule]]
+kind = "normalize"
+name = "transfer-prefix-torrents"
+op = 'transfer_prefix'
+pattern = '^torrents$'
+
+[[rule]]
+kind = "normalize"
+name = "date-hint-year-month"
+op = 'date_hint'
+pattern = '^(?P<year>\d{4})-(?P<month>\d{2})\s*-\s*'
+
+[[rule]]
+kind = "normalize"
+name = "date-hint-yy-mm"
+op = 'date_hint'
+pattern = '^(?P<year>\d{2})\.(?P<month>\d{2})\s*-\s*'
+
+[[rule]]
+kind = "normalize"
+name = "date-hint-month-n"
+op = 'date_hint'
+pattern = '^month(?P<n>\d+)_(?P<monthname>[a-z]+)(?P<year>\d{4})_'
+
+# --- suggestion sources (spec 8.4): ids for explanations when no token rule fired ---
+# These ops are ignored by normalize_segment; intake/suggest.py looks them up by op.
+[[rule]]
+kind = "normalize"
+name = "name-segment"
+op = 'name_segment'
+
+[[rule]]
+kind = "normalize"
+name = "name-stem"
+op = 'name_stem'
+
+[[rule]]
+kind = "normalize"
+name = "creator-patreon-month-year"
+op = 'creator_pattern'
+pattern = '^(?P<name>.+?)\s+-\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(?:19|20)\d{2}$'
+
+[[rule]]
+kind = "normalize"
+name = "creator-patreon-word"
+op = 'creator_pattern'
+pattern = '^(?P<name>.+?)[\s_-]+patreon\b'
+
+[[rule]]
+kind = "normalize"
+name = "print-type-resin"
+op = 'print_type_resin'
+
+[[rule]]
+kind = "normalize"
+name = "print-type-either"
+op = 'print_type_either'
+
+[[rule]]
+kind = "normalize"
+name = "purchased-release"
+op = 'purchased_release'
+
+[[rule]]
+kind = "normalize"
+name = "thumbnail-image"
+op = 'thumbnail_image'
+
+[[rule]]
+kind = "normalize"
+name = "add-files-accepted"
+op = 'add_files'
+
+[[rule]]
+kind = "normalize"
+name = "release-date-led"
+op = 'release_date_led'
