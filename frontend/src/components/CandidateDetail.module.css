@@ -321,12 +321,24 @@
   min-width: 0;
 }
 
-.fileName {
+.fileText {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fileName {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.filePath {
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .part,
