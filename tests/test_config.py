@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from haversack.config import load_config
+from haversack.config import RootConfig, load_config
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "haversack.example.toml"
 
@@ -122,3 +122,87 @@ def test_root_comparison_case_insensitive_on_windows(tmp_path):
     f = _write(tmp_path, f'data_dir = "{root.upper()}/hs"\n' + _root_toml("lib", root))
     with pytest.raises(ValueError, match="inside root 'lib'"):
         load_config(f)
+
+
+def _consolidate_toml(tmp_path, target="target", sources=None):
+    roots = "".join(_root_toml(n, tmp_path / n) for n in ("fdm", "onedrive", "downloads"))
+    if sources is None:
+        sources = [
+            ("fdm", "S-3D Printing", '["mesh", "slicer_project", "sliced", "archive", "image", "doc"]', ""),
+            ("onedrive", "OneDrive 3D Prints", '["mesh", "slicer_project", "sliced", "archive"]', ""),
+            ("downloads", "Downloads", '["mesh", "slicer_project", "sliced", "archive"]', "check_archives = true\n"),
+        ]
+    body = f'[consolidate]\ntarget = "{target}"\n'
+    for root, dest, kinds, extra in sources:
+        body += f'[[consolidate.sources]]\nroot = "{root}"\ndest = "{dest}"\nkinds = {kinds}\n{extra}'
+    return roots.replace("\\", "/") + body.replace("\\", "/")
+
+
+def test_consolidate_parsed(tmp_path):
+    cfg = load_config(_write(tmp_path, _consolidate_toml(tmp_path)))
+    assert cfg.consolidate is not None
+    assert cfg.consolidate.target == tmp_path / "conf" / "target"  # relative to the config file
+    srcs = cfg.consolidate.sources
+    assert [s.root for s in srcs] == ["fdm", "onedrive", "downloads"]
+    assert [s.dest for s in srcs] == ["S-3D Printing", "OneDrive 3D Prints", "Downloads"]
+    assert all(isinstance(s.kinds, frozenset) for s in srcs)
+    assert srcs[1].kinds == frozenset({"mesh", "slicer_project", "sliced", "archive"})
+    assert [s.check_archives for s in srcs] == [False, False, True]
+
+
+def test_consolidate_absent_is_none(tmp_path):
+    cfg = load_config(_write(tmp_path, _root_toml("fdm", (tmp_path / "fdm").as_posix())))
+    assert cfg.consolidate is None
+
+
+def test_consolidate_unknown_root_rejected(tmp_path):
+    body = _consolidate_toml(tmp_path, sources=[("nope", "A", '["mesh"]', "")])
+    with pytest.raises(ValueError, match="nope"):
+        load_config(_write(tmp_path, body))
+
+
+def test_consolidate_unknown_kind_rejected(tmp_path):
+    body = _consolidate_toml(tmp_path, sources=[("fdm", "A", '["mesh", "video"]', "")])
+    with pytest.raises(ValueError, match="video"):
+        load_config(_write(tmp_path, body))
+
+
+def test_consolidate_target_inside_root_rejected(tmp_path):
+    body = _consolidate_toml(tmp_path, target=tmp_path / "fdm" / "Consolidated")
+    with pytest.raises(ValueError, match="fdm"):
+        load_config(_write(tmp_path, body))
+
+
+def test_consolidate_duplicate_dest_rejected(tmp_path):
+    body = _consolidate_toml(
+        tmp_path, sources=[("fdm", "A", '["mesh"]', ""), ("onedrive", "A", '["mesh"]', "")]
+    )
+    with pytest.raises(ValueError, match="A"):
+        load_config(_write(tmp_path, body))
+
+
+@pytest.mark.parametrize("dest", ["../x", "a/b", ""])
+def test_consolidate_dest_must_be_single_segment(tmp_path, dest):
+    body = _consolidate_toml(tmp_path, sources=[("fdm", dest, '["mesh"]', "")])
+    with pytest.raises(ValueError, match="dest"):
+        load_config(_write(tmp_path, body))
+
+
+def test_example_config_consolidate_block():
+    cfg = load_config(EXAMPLE)
+    assert [s.dest for s in cfg.consolidate.sources] == ["S-3D Printing", "OneDrive 3D Prints", "Downloads"]
+
+
+@pytest.mark.parametrize("dest", ["name.", "dir ", "a<b", "a>b", "a|b", "a?b", "a*b", "a:b"])
+def test_consolidate_dest_illegal_names_rejected(tmp_path, dest):
+    body = _consolidate_toml(tmp_path, sources=[("fdm", dest, '["mesh"]', "")])
+    with pytest.raises(ValueError, match="dest"):
+        load_config(_write(tmp_path, body))
+
+
+def test_consolidate_dest_double_quote_rejected(tmp_path):
+    from haversack.config import _parse_consolidate
+
+    raw = {"target": str(tmp_path), "sources": [{"root": "fdm", "dest": 'a"b', "kinds": ["mesh"]}]}
+    with pytest.raises(ValueError, match="dest"):
+        _parse_consolidate(raw, str(tmp_path), [RootConfig(name="fdm", path=tmp_path / "fdm", kind="library")])

@@ -56,3 +56,30 @@ name = "onedrive"
 path = "C:/Users/<you>/OneDrive/3D"
 kind = "library"
 priority = 30
+
+# Optional: copy model files from some roots to a NEW share (haversack consolidate ...).
+#   target          an existing folder on the new share; never inside (or the same share as) a root.
+#                   A relative path is relative to this file's folder.
+# Each [[consolidate.sources]] table names a [[roots]] entry whose path, excludes and junk rules apply:
+#   root            name of a [[roots]] entry
+#   dest            single folder name under the target (no slashes, unique)
+#   kinds           required; any of mesh, slicer_project, sliced, archive, image, doc
+#   check_archives  default false; true = zips must contain a model file, 7z/rar are flagged for review
+[consolidate]
+target = "H:/Consolidated"
+
+[[consolidate.sources]]
+root = "fdm"
+dest = "S-3D Printing"
+kinds = ["mesh", "slicer_project", "sliced", "archive", "image", "doc"]
+
+[[consolidate.sources]]
+root = "onedrive"
+dest = "OneDrive 3D Prints"
+kinds = ["mesh", "slicer_project", "sliced", "archive"]
+
+[[consolidate.sources]]
+root = "downloads"
+dest = "Downloads"
+kinds = ["mesh", "slicer_project", "sliced", "archive"]
+check_archives = true

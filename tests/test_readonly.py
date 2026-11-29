@@ -141,15 +141,33 @@ def test_long_path_open_ro(tmp_path):
 FORBIDDEN_CALLS = frozenset(
     "open read_bytes read_text write write_bytes write_text unlink rename replace rmdir remove "
     "removedirs mkdir makedirs touch chmod copy copyfile copytree move rmtree truncate "
-    "symlink_to hardlink_to".split()
+    "symlink_to hardlink_to copy2 copymode copystat utime link symlink".split()
 )
+READ_ONLY_CALLS = frozenset({"read_bytes", "read_text"})
 
 
-def check_source(src: str, allow_open_ro: bool = False) -> list[str]:
+def _opens_for_writing(node: ast.Call) -> bool:
+    """True for open()/Path.open() unless the mode is a constant without w, a, x or +."""
+    f = node.func
+    mode_index = 1 if isinstance(f, ast.Name) else 0  # open(path, mode) vs path.open(mode)
+    mode = node.args[mode_index] if len(node.args) > mode_index else None
+    for kw in node.keywords:
+        if kw.arg == "mode":
+            mode = kw.value
+    if mode is None:
+        return False  # default mode is "r"
+    if isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+        return any(c in mode.value for c in "waxU+") and mode.value != "U"
+    return True  # a mode we cannot see
+
+
+def check_source(src: str, allow_open_ro: bool = False, writes_only: bool = False) -> list[str]:
     """Violations of the read-only boundary in `src`.
 
     `str.replace(a, b)` is allowed (only os/shutil receivers or one-argument Path.replace are flagged).
     With `allow_open_ro`, the single `open(..., "rb")` inside a function named open_ro is allowed.
+    With `writes_only`, reading is fine (`import shutil`, read-mode `open`, `read_*`): only calls that
+    can create, change, move or delete files are flagged.
     """
     tree = ast.parse(src)
     problems: list[str] = []
@@ -163,6 +181,8 @@ def check_source(src: str, allow_open_ro: bool = False) -> list[str]:
                             and c.args[1].value == "rb" and not c.keywords):
                         allowed.add(id(c))
     for node in ast.walk(tree):
+        if writes_only and isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
         if isinstance(node, ast.Import) and any(a.name.split(".")[0] == "shutil" for a in node.names):
             problems.append(f"line {node.lineno}: import shutil")
         elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "shutil":
@@ -172,6 +192,12 @@ def check_source(src: str, allow_open_ro: bool = False) -> list[str]:
             name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
             if name not in FORBIDDEN_CALLS:
                 continue
+            if writes_only and (name in READ_ONLY_CALLS or (name == "open" and not _opens_for_writing(node))):
+                continue
+            if writes_only and name == "replace" and isinstance(f, ast.Attribute):
+                recv = f.value.id if isinstance(f.value, ast.Name) else None
+                if recv not in ("os", "shutil") and not (len(node.args) == 1 and not node.keywords):
+                    continue  # str.replace(a, b) / datetime.replace(tzinfo=...): not Path.replace(target)
             if name == "replace" and isinstance(f, ast.Attribute):
                 recv = f.value.id if isinstance(f.value, ast.Name) else None
                 if recv not in ("os", "shutil") and len(node.args) == 2:
@@ -191,6 +217,39 @@ def test_only_open_ro_used():
             assert check_source(py.read_text(encoding="utf-8"), allow_open_ro=is_ro) == [], py
             checked += 1
     assert checked >= 2
+
+
+WRITER_ALLOWLIST = {
+    "consolidate/writer.py",  # the only module that writes to the consolidation target
+    "consolidate/planner.py",  # plan CSV and summary under data_dir/consolidate
+    "consolidate/verifier.py",  # verification reports under data_dir/consolidate (Task 5)
+    "reference/compare.py",  # reference copy into data_dir
+    "db/engine.py",  # creates data_dir and the database file
+}
+
+
+def test_only_writer_writes_outside_data_dir():
+    checked = 0
+    for py in sorted(SRC.rglob("*.py")):
+        rel = py.relative_to(SRC).as_posix()
+        checked += 1
+        if rel in WRITER_ALLOWLIST:
+            continue
+        is_ro = rel == "sources/readonly.py"
+        problems = check_source(py.read_text(encoding="utf-8"), allow_open_ro=is_ro, writes_only=True)
+        assert problems == [], f"{rel}: {problems}"
+    assert checked >= 10
+
+
+def test_writes_only_checker_flags_writes():
+    for bad in ["open(p, 'wb')", "open(p, mode='a')", "p.open('x')", "open(p, m)", "shutil.copy2(a, b)",
+                "shutil.move(a, b)", "os.replace(a, b)", "os.rename(a, b)", "os.remove(p)", "os.unlink(p)",
+                "p.write_text('x')", "p.write_bytes(b'x')", "p.unlink()", "p.rename(q)", "p.replace(q)",
+                "os.makedirs(p)", "p.mkdir()", "shutil.copystat(a, b)", "os.utime(p)", "open(p, 'r+')"]:
+        assert check_source(bad, writes_only=True), bad
+    for good in ["open(p)", "open(p, 'rb')", "open(p, mode='r')", "p.open('rb')", "p.read_bytes()",
+                 "import shutil", "shutil.disk_usage(p)", "x.replace('a', 'b')", "d.replace(tzinfo=None)"]:
+        assert check_source(good, writes_only=True) == [], good
 
 
 def test_read_only_checker_flags_violations():
@@ -243,3 +302,43 @@ def test_prefix_applied_from_240_chars():
 
     assert not _fs("C:\\" + "a" * 236).startswith(EXT)  # 239 characters
     assert _fs("C:\\" + "a" * 237) == EXT + "C:\\" + "a" * 237  # 240 characters
+
+
+def test_list_files_lists_everything_and_skips_links(tmp_path):
+    from haversack.sources.readonly import list_files
+
+    (tmp_path / "d" / "sub").mkdir(parents=True)
+    for rel in ("d/a.stl", "d/notes.pdf", "d/sub/x.txt", "d/Thumbs.db", "top.bin"):
+        (tmp_path / rel).write_bytes(b"123")
+    errors = []
+    got = {r: s for r, s, _ in list_files(tmp_path, "d", lambda r, e: errors.append(r))}
+    assert got == {"d/a.stl": 3, "d/notes.pdf": 3, "d/sub/x.txt": 3, "d/Thumbs.db": 3} and not errors
+    top = {r for r, _, _ in list_files(tmp_path, "", lambda r, e: None, recursive=False)}
+    assert top == {"top.bin"}
+    missing = []
+    assert list(list_files(tmp_path, "nope", lambda r, e: missing.append(r))) == [] and missing == ["nope"]
+
+
+def test_is_os_junk_file():
+    from haversack.sources.readonly import is_os_junk_file
+
+    for rel in ["Thumbs.db", "a/.DS_Store", "a/desktop.ini", "a/._x.stl", "__MACOSX/x", "a/__macosx/b/c.stl"]:
+        assert is_os_junk_file(rel), rel
+    for rel in ["#recycle/x.stl", "a/#RECYCLE/x.stl", "a/@eaDir/x.stl", ".manyfold/x.stl", "a/b.stl", "a/#recycle"]:
+        assert not is_os_junk_file(rel), rel
+
+
+def test_list_files_reports_links(tmp_path):
+    from conftest import make_dir_link
+    from haversack.sources.readonly import list_files
+
+    (tmp_path / "d" / "sub").mkdir(parents=True)
+    (tmp_path / "d" / "a.stl").write_bytes(b"1")
+    (tmp_path / "elsewhere").mkdir()
+    make_dir_link(tmp_path / "d" / "sub" / "lnk", tmp_path / "elsewhere")
+    links: list[str] = []
+    got = {r for r, _, _ in list_files(tmp_path, "d", lambda r, e: None, on_link=links.append)}
+    assert got == {"d/a.stl"} and links == ["d/sub/lnk"]
+    links.clear()
+    list(list_files(tmp_path, "d", lambda r, e: None, recursive=False, on_link=links.append))
+    assert links == []
