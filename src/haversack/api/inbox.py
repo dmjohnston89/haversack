@@ -209,6 +209,21 @@ def inbox_stats_route(session: SessionDep, scope: str | None = None) -> schemas.
     return schemas.InboxStatsOut(**inbox_stats(session, scope).as_dict())
 
 
+@router.get("/inbox/creators", response_model=list[schemas.CreatorOut])
+def creators_list(session: SessionDep) -> list[schemas.CreatorOut]:
+    """Every creator, by name, for matching what the owner types against existing records."""
+    used = (
+        select(Model.creator_id, func.count().label("n"))
+        .where(Model.creator_id.is_not(None)).group_by(Model.creator_id).subquery()
+    )
+    rows = session.execute(
+        select(Creator.id, Creator.name, func.coalesce(used.c.n, 0))
+        .outerjoin(used, used.c.creator_id == Creator.id)
+        .order_by(func.lower(Creator.name), Creator.id)
+    ).all()
+    return [schemas.CreatorOut(id=i, name=n, models=c) for i, n, c in rows]
+
+
 @router.get("/inbox/add-files", response_model=list[schemas.AddFilesOut])
 def pending_add_files(session: SessionDep) -> list[schemas.AddFilesOut]:
     rows = session.execute(

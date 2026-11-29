@@ -207,7 +207,7 @@ def test_viewer_403_on_every_inbox_route(tmp_path):
                 assert c.request(method, path, headers=viewer).status_code == 403, path
                 checked += 1
         assert c.get("/api/inbox", headers=hdr()).status_code == 200  # the owner gets in
-    assert checked == 10
+    assert checked == 11
 
 
 def test_cross_site_inbox_post_blocked(client):
@@ -359,3 +359,14 @@ def test_set_support_on_files_action(client):
     after = client.get(f"/api/inbox/{ogre['id']}").json()
     assert {v["support"] for v in after["variants"]} == {"presupported"}
     assert client.post("/api/inbox/actions", json={**body, "variant_ids": [1]}).status_code == 422
+
+
+def test_creators_list(client):
+    assert client.get("/api/inbox/creators").json() == []
+    rows = _by_name(client)
+    for name, creator in (("Behir", "Grimforge Studio"), ("Ogre", "Grimforge Studio"), ("Imp", "Arc Minis")):
+        body = {"action": "set_field", "ids": [rows[name]["id"]], "field": "creator", "value": creator}
+        assert client.post("/api/inbox/actions", json=body).status_code == 200
+    got = client.get("/api/inbox/creators").json()
+    assert [(c["name"], c["models"]) for c in got] == [("Arc Minis", 1), ("Grimforge Studio", 2)]
+    assert all(isinstance(c["id"], int) for c in got)

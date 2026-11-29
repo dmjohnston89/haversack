@@ -124,6 +124,7 @@ function mockApi(role: 'owner' | 'viewer' = 'owner') {
       if (p === '/api/me') return json({ email: role === 'owner' ? null : 'friend@example.com', role })
       if (p === '/api/roots') return json([])
       if (p === '/api/inbox/add-files') return json(addFiles)
+      if (p === '/api/inbox/creators') return json([{ id: 3, name: 'Caleb Makes', models: 2 }, { id: 1, name: 'Grimforge Studio', models: 1 }])
       if (p === '/api/inbox/learn/preview') return json({ affected: 3 })
       if (p === '/api/inbox/learn') return json({ batch_id: 9, rule_id: 77, affected: 3 })
       if (p === '/api/inbox/undo') return json({ batch_id: 5 })
@@ -397,7 +398,7 @@ describe('Inbox page: selection, shortcuts and dialogs', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Select Ogre' }))
     await userEvent.click(screen.getByRole('button', { name: 'Set creator…' }))
     const dialog = await screen.findByRole('dialog')
-    const input = within(dialog).getByRole('textbox', { name: 'Creator' })
+    const input = within(dialog).getByRole('combobox', { name: 'Creator' })
     expect(input).toHaveFocus()
     await userEvent.tab()
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
@@ -438,7 +439,7 @@ describe('Inbox page: selection, shortcuts and dialogs', () => {
     wrap(<Inbox />)
     const panel = await screen.findByRole('region', { name: 'Candidate details' })
     await userEvent.click(await within(panel).findByRole('button', { name: 'Edit Creator' }))
-    await userEvent.type(within(panel).getByRole('textbox', { name: 'Creator' }), 'Grimforge Studio')
+    await userEvent.type(within(panel).getByRole('combobox', { name: 'Creator' }), 'Grimforge Studio')
     await userEvent.click(within(panel).getByRole('checkbox', { name: /Also add alias Grimforge/ }))
     expect(await within(panel).findByText('(affects 3 pending)')).toBeInTheDocument()
     await userEvent.click(within(panel).getByRole('button', { name: 'Save' }))
@@ -456,6 +457,40 @@ describe('Inbox page: selection, shortcuts and dialogs', () => {
     ])
     expect(posts('/api/inbox/learn')[0].body).toEqual({ type: 'alias', segment_key: 'grimforge', creator: 'Grimforge Studio' })
     expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1], field: 'creator', value: 'Grimforge Studio' })
+  })
+
+  it('offers existing creators while typing and flags a near-miss in the detail editor', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await userEvent.click(await within(panel).findByRole('button', { name: 'Edit Creator' }))
+    const input = within(panel).getByRole('combobox', { name: 'Creator' })
+    const list = document.getElementById(input.getAttribute('list') ?? '')
+    await waitFor(() =>
+      expect([...(list?.querySelectorAll('option') ?? [])].map((o) => o.value)).toEqual(['Caleb Makes', 'Grimforge Studio']),
+    )
+    await userEvent.clear(input)
+    await userEvent.type(input, 'CalebMakes')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Use Caleb Makes' }))
+    expect(input).toHaveValue('Caleb Makes')
+    expect(within(panel).queryByRole('button', { name: /^Use / })).not.toBeInTheDocument()
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(actionBodies()).toEqual([{ action: 'set_field', ids: [1], field: 'creator', value: 'Caleb Makes' }]),
+    )
+  })
+
+  it('flags a near-miss creator in the bulk Set creator dialog', async () => {
+    wrap(<Inbox />)
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select Behir' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Set creator…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.type(within(dialog).getByRole('combobox', { name: 'Creator' }), 'grimforge studios')
+    expect(await within(dialog).findByText(/Did you mean/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Use Grimforge Studio' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Set creator' }))
+    await waitFor(() =>
+      expect(actionBodies()).toEqual([{ action: 'set_field', ids: [1], field: 'creator', value: 'Grimforge Studio' }]),
+    )
   })
 
   it('disables the detail panel buttons until an action settles', async () => {

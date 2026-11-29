@@ -1,0 +1,16 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.near {
+  font-size: 0.8rem;
+  color: var(--warn-text);
+}
+
+.use {
+  padding: 0 0.45rem;
+  font-size: 0.75rem;
+}
