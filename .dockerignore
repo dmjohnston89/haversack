@@ -1,0 +1,16 @@
+.git
+.venv
+**/node_modules
+frontend/dist
+.haversack-data
+haversack.toml
+.env
+*.db
+*.db-*
+.pytest_cache
+*.whl
+.superpowers
+.claude
+docs
+tests
+**/__pycache__

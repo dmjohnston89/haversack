@@ -68,7 +68,9 @@ def copy_plan(
             ConsolidationItem.size, ConsolidationItem.mtime_ns, ConsolidationItem.dest_rel,
         )
         .where(ConsolidationItem.plan_id == plan_id, ConsolidationItem.status.in_(("planned", "failed")))
-        .order_by(ConsolidationItem.id)
+        # Path order, not insertion order: item ids follow the planner's directory walk, whose order
+        # depends on the filesystem (NTFS sorts names, ext4 does not). Copies and --limit stay predictable.
+        .order_by(ConsolidationItem.root, ConsolidationItem.rel_path)
     ).all()
     if limit is not None:
         rows = rows[:limit]

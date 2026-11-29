@@ -9,7 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest",
-    "gen:api": "openapi-typescript http://127.0.0.1:8080/openapi.json -o src/api/schema.d.ts"
+    "gen:api": "openapi-typescript http://127.0.0.1:8081/openapi.json -o src/api/schema.d.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",

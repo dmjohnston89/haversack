@@ -225,6 +225,7 @@ WRITER_ALLOWLIST = {
     "consolidate/verifier.py",  # verification reports under data_dir/consolidate (Task 5)
     "reference/compare.py",  # reference copy into data_dir
     "db/engine.py",  # creates data_dir and the database file
+    "db/backup.py",  # online database backups under data_dir/backups
 }
 
 

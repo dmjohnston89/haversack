@@ -1,0 +1,21 @@
+# Default Haversack config inside the container. Copied to /data/haversack.toml on first
+# start and never overwritten; edit that copy to change it.
+# Access control (team domain, audience, owner emails, LAN owner port) comes from the
+# environment in compose.yaml, so there is no [access] table here.
+
+data_dir = "/data"
+min_dup_size = 4096
+leftover_patterns = ["_cleanup/**", "_review/**", "Uploaded/**"]
+
+# Source folders are mounted read-only by compose.yaml.
+[[roots]]
+name = "nas"
+path = "/sources/nas"
+kind = "library"
+priority = 50
+
+[[roots]]
+name = "consolidated"
+path = "/sources/consolidated"
+kind = "consolidated"
+priority = 60

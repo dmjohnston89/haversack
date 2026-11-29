@@ -206,3 +206,107 @@ def test_consolidate_dest_double_quote_rejected(tmp_path):
     raw = {"target": str(tmp_path), "sources": [{"root": "fdm", "dest": 'a"b', "kinds": ["mesh"]}]}
     with pytest.raises(ValueError, match="dest"):
         _parse_consolidate(raw, str(tmp_path), [RootConfig(name="fdm", path=tmp_path / "fdm", kind="library")])
+
+
+_ACCESS_ENV = (
+    "HAVERSACK_OWNER_EMAILS",
+    "HAVERSACK_LAN_OWNER_PORT",
+    "HAVERSACK_ACCESS_TEAM_DOMAIN",
+    "HAVERSACK_ACCESS_AUDIENCE",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_access_env(monkeypatch):
+    for name in _ACCESS_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+_ACCESS_TOML = """
+owner_emails = ["owner@example.com"]
+lan_owner_port = 8081
+[access]
+team_domain = "example.cloudflareaccess.com"
+audience = "aud-file"
+"""
+
+
+def test_access_from_file(tmp_path):
+    cfg = load_config(_write(tmp_path, _ACCESS_TOML))
+    assert cfg.access.issuer == "https://example.cloudflareaccess.com"
+    assert cfg.access.certs_url.endswith("/cdn-cgi/access/certs")
+    assert cfg.access.certs_url == "https://example.cloudflareaccess.com/cdn-cgi/access/certs"
+    assert cfg.access.audience == "aud-file"
+    assert cfg.owner_emails == ("owner@example.com",)
+    assert cfg.lan_owner_port == 8081
+
+
+def test_owner_emails_normalized(tmp_path):
+    cfg = load_config(_write(tmp_path, 'owner_emails = [" Owner@Example.COM "]\n'))
+    assert cfg.owner_emails == ("owner@example.com",)
+
+
+def test_team_domain_normalized(tmp_path):
+    body = '[access]\nteam_domain = " Example.CloudflareAccess.com "\naudience = "a"\n'
+    assert load_config(_write(tmp_path, body)).access.team_domain == "example.cloudflareaccess.com"
+
+
+def test_access_env_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv("HAVERSACK_ACCESS_TEAM_DOMAIN", "example.cloudflareaccess.com")
+    monkeypatch.setenv("HAVERSACK_ACCESS_AUDIENCE", "aud-env")
+    monkeypatch.setenv("HAVERSACK_OWNER_EMAILS", "a@x.com, B@x.com")
+    monkeypatch.setenv("HAVERSACK_LAN_OWNER_PORT", "9001")
+    cfg = load_config(_write(tmp_path, ""))
+    assert cfg.access.audience == "aud-env"
+    assert cfg.access.team_domain == "example.cloudflareaccess.com"
+    assert cfg.owner_emails == ("a@x.com", "b@x.com")
+    assert cfg.lan_owner_port == 9001
+
+
+def test_env_overrides_file_and_empty_env_is_unset(tmp_path, monkeypatch):
+    f = _write(tmp_path, _ACCESS_TOML)
+    monkeypatch.setenv("HAVERSACK_ACCESS_AUDIENCE", "aud-env")
+    monkeypatch.setenv("HAVERSACK_OWNER_EMAILS", "")
+    monkeypatch.setenv("HAVERSACK_LAN_OWNER_PORT", "")
+    cfg = load_config(f)
+    assert cfg.access.audience == "aud-env"
+    assert cfg.owner_emails == ("owner@example.com",)
+    assert cfg.lan_owner_port == 8081
+
+
+def test_access_requires_both(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="team_domain"):
+        load_config(_write(tmp_path, '[access]\nteam_domain = "example.cloudflareaccess.com"\n'))
+    monkeypatch.setenv("HAVERSACK_ACCESS_TEAM_DOMAIN", "example.cloudflareaccess.com")
+    with pytest.raises(ValueError, match="team_domain"):
+        load_config(_write(tmp_path, ""))
+    monkeypatch.delenv("HAVERSACK_ACCESS_TEAM_DOMAIN")
+    monkeypatch.setenv("HAVERSACK_ACCESS_AUDIENCE", "aud")
+    with pytest.raises(ValueError, match="team_domain"):
+        load_config(_write(tmp_path, ""))
+
+
+@pytest.mark.parametrize("domain", ["https://x.cloudflareaccess.com", "x.cloudflareaccess.com/path", ""])
+def test_team_domain_must_be_bare_hostname(tmp_path, domain):
+    body = f'[access]\nteam_domain = "{domain}"\naudience = "a"\n'
+    with pytest.raises(ValueError, match="team_domain"):
+        load_config(_write(tmp_path, body))
+
+
+@pytest.mark.parametrize("port", [0, 70000])
+def test_lan_port_range(tmp_path, port):
+    with pytest.raises(ValueError, match="lan_owner_port"):
+        load_config(_write(tmp_path, f"lan_owner_port = {port}\n"))
+
+
+def test_lan_port_env_not_integer(tmp_path, monkeypatch):
+    monkeypatch.setenv("HAVERSACK_LAN_OWNER_PORT", "abc")
+    with pytest.raises(ValueError, match="lan_owner_port"):
+        load_config(_write(tmp_path, ""))
+
+
+def test_no_access_by_default(tmp_path):
+    cfg = load_config(_write(tmp_path, ""))
+    assert cfg.access is None
+    assert cfg.owner_emails == ()
+    assert cfg.lan_owner_port is None
