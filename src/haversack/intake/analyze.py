@@ -5,6 +5,7 @@ folder-like segment) and the member's own directory segments; nested archives re
 file name is the member's (or the loose file's) name. Pure apart from looking up archive rows.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -12,7 +13,7 @@ from haversack.db.models import Location
 from haversack.intake.classify import SegClass, classify_segment
 from haversack.intake.normalize import NormSeg, make_key, normalize_segment
 from haversack.intake.rules import RuleSet
-from haversack.intake.tokens import Tokens, detect_tokens, model_stem, strip_extension
+from haversack.intake.tokens import Tokens, detect_tokens, find_phrase, model_stem, strip_extension, tokenize
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,11 @@ class Seg:
     cls: SegClass
     archive_id: int | None  # container: None = the root's loose tree, else the archive Location
     folder: str  # this folder's path inside its container ("" = the archive itself)
+    # Model-boundary view (spec 8.3 step 4): a name segment's key and display without support, scale,
+    # edition and version tokens; role is cls.kind, or "part" for a name made only of part words.
+    key: str = ""
+    display: str = ""
+    role: str = ""
 
     @property
     def is_archive(self) -> bool:
@@ -51,6 +57,9 @@ class PathInfo:
     def scope_key(self, root_part: str) -> str:
         """`root_part` is the root name, or "<root>/<scope prefix>" for a scope with a prefix."""
         return f"{root_part}|{self.prefix_key}|{self.name_key}"
+
+
+_WORD = re.compile(r"[^\W_]+")
 
 
 def humanize(key: str) -> str:
@@ -85,7 +94,7 @@ class Analyzer:
     def __init__(self, rules: RuleSet, archive: Callable[[int], Location | None]):
         self.rules = rules
         self._archive = archive
-        self._segs: dict[str, tuple[NormSeg, SegClass]] = {}
+        self._segs: dict[str, tuple[NormSeg, SegClass, str, str, str]] = {}
         self._seg_tokens: dict[str, Tokens] = {}
         self._support_ids = {e.rule_id for e in rules.support_tokens}
 
@@ -93,8 +102,43 @@ class Analyzer:
         hit = self._segs.get(raw)
         if hit is None:
             norm = normalize_segment(raw, self.rules)
-            hit = self._segs[raw] = (norm, classify_segment(norm, self.rules))
-        return Seg(raw, hit[0], hit[1], archive_id, folder)
+            cls = classify_segment(norm, self.rules)
+            key, display, role = norm.key, display_name(norm.display), cls.kind
+            if cls.kind == "name":
+                if self._parts_only(norm.key):
+                    role = "part"
+                else:
+                    key, display = self._model_name(norm)
+            hit = self._segs[raw] = (norm, cls, key, display, role)
+        return Seg(raw, hit[0], hit[1], archive_id, folder, hit[2], hit[3], hit[4])
+
+    def _parts_only(self, key: str) -> bool:
+        """True if the segment is nothing but part words ("Body", "Left Arm")."""
+        tokens = tokenize(key)
+        phrases = sorted((tokenize(e.value) for e in self.rules.part_tokens), key=len, reverse=True)
+        i = 0
+        while i < len(tokens):
+            for phrase in phrases:
+                if phrase and find_phrase(tokens[i : i + len(phrase)], phrase) == 0:
+                    i += len(phrase)
+                    break
+            else:
+                return False
+        return bool(tokens)
+
+    def _model_name(self, norm: NormSeg) -> tuple[str, str]:
+        """Key and display of a name segment without its support/scale/edition/version tokens."""
+        key = make_key(model_stem(norm.display, self.rules, ext=""))
+        if not key or key == norm.key:
+            return norm.key, display_name(norm.display)
+        kept = key.split()
+        words, j = [], 0
+        for word in _WORD.findall(norm.display):
+            if j < len(kept) and word.lower() == kept[j]:
+                words.append(word)
+                j += 1
+        display = " ".join(words) if j == len(kept) else humanize(key)
+        return key, display
 
     def chain(self, loc: Location) -> tuple[list[Seg], str]:
         """All segments of `loc`'s path (outermost first) and its file name."""
@@ -124,7 +168,9 @@ class Analyzer:
         """Variant tokens from the file name, falling back to the folders (deepest first)."""
         t = detect_tokens(filename, ext, self.rules)
         support, support_rule = t.support, self.support_rule(t) if t.support else None
-        scale, edition = t.scale_mm, t.edition
+        scale, edition, part = t.scale_mm, t.edition, t.part
+        if part is None:  # a part-only folder ("Head/") names the part of the files inside
+            part = next((self.seg_tokens(s).part for s in reversed(segs) if s.role == "part"), None)
         for seg in reversed(segs):
             if support and scale is not None and edition:
                 break
@@ -135,14 +181,14 @@ class Analyzer:
                 scale = st.scale_mm
             if edition is None and st.edition:
                 edition = st.edition
-        if t.part is not None and edition == t.part:  # "Base" names a part, not a base-only edition
+        if part is not None and edition == part:  # "Base" names a part, not a base-only edition
             edition = None
         return FileTokens(
             support=support or "unknown",
             support_rule=support_rule,
             scale_mm=scale,
             edition=edition or "full",
-            part=humanize(t.part) if t.part else None,
+            part=humanize(part) if part else None,
             format=t.format,
         )
 
@@ -154,21 +200,26 @@ class Analyzer:
             n += 1
         segs = segs[n:]
         name_index = next(
-            (i for i in range(len(segs) - 1, -1, -1) if segs[i].cls.kind == "name" and segs[i].norm.key), None
+            (i for i in range(len(segs) - 1, -1, -1) if segs[i].role == "name" and segs[i].key), None
         )
         if name_index is not None:
             seg = segs[name_index]
-            name_key, name_display = seg.norm.key, display_name(seg.norm.display)
+            name_key, name_display = seg.key, seg.display
             above = segs[:name_index]
         else:
             stem = model_stem(filename, self.rules, loc.ext)
             name_key = make_key(stem)
             name_display = humanize(name_key)
             above = segs
-        # Every identifying folder above the model (noise and buckets aside) keeps same-named models apart.
-        prefix_key = " / ".join(
-            s.norm.key for s in above if s.cls.kind in ("creator", "release", "name") and s.norm.key
-        )
+        # Every identifying folder above the model (noise, buckets and parts aside) keeps same-named
+        # models apart; folders repeating the model name ("Goblin/Goblin/", "Behir/Behir.zip") and
+        # adjacent repeats collapse, so nesting never splits a model.
+        prefix: list[str] = []
+        for s in above:
+            if s.role in ("creator", "release", "name") and s.key and s.key != name_key:
+                if not prefix or prefix[-1] != s.key:
+                    prefix.append(s.key)
+        prefix_key = " / ".join(prefix)
         return PathInfo(
             segs=tuple(segs),
             filename=filename,

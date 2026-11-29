@@ -532,3 +532,42 @@ def test_scope_prefix_folders_skipped_for_suggestions(env):
     (model,) = env.models()
     assert model.scope_key == "imp/Zed Patreon||orc"
     assert env.session.scalars(select(Suggestion).where(Suggestion.field == "creator")).all() == []
+
+
+# ---------------------------------------------------------------- model boundary (round 2)
+
+
+def test_same_name_nesting_is_one_model(env):
+    env.add({"Goblin/Goblin.stl": 100, "Goblin/Goblin/Goblin_Head.stl": 120}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.scope_key == "imp||goblin" and len(env.vfiles(model)) == 2
+
+
+def test_same_name_archive_is_one_model(env):
+    env.add({"Behir/Behir_Body.stl": 100, "Behir/Behir.zip": _zip_bytes({"Behir/Behir_Head.stl": b"h" * 90})}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.scope_key == "imp||behir"
+    assert sorted(vf.part for vf in env.vfiles(model)) == ["Body", "Head"]
+
+
+def test_variant_folders_join_the_model(env):
+    env.add({"Behir/Behir Supported/x.stl": 100, "Behir/Behir 32mm/y.stl": 110, "Behir/z.stl": 120,
+             "Wyvern 32mm Supported/w.stl": 130}).index()
+    env.group()
+    behir, wyvern = sorted(env.models(), key=lambda m: m.name)
+    assert (behir.name, behir.scope_key) == ("Behir", "imp||behir")
+    assert sorted(((v.support, v.scale_mm) for v in env.variants(behir)), key=lambda t: (t[0], t[1] or 0)) == [
+        ("presupported", None), ("unknown", None), ("unknown", 32)]
+    assert len(env.vfiles(behir)) == 3
+    assert (wyvern.name, wyvern.scope_key) == ("Wyvern", "imp||wyvern")
+    assert env.suggestion(wyvern, "name").value == "Wyvern"
+
+
+def test_part_folders_join_the_model(env):
+    env.add({"Behir/Body/b.stl": 100, "Behir/Head/h.stl": 110, "Behir/Left Arm/Behir_Weapon.stl": 120}).index()
+    env.group()
+    (model,) = env.models()
+    assert model.name == "Behir"
+    assert sorted(vf.part for vf in env.vfiles(model)) == ["Body", "Head", "Weapon"]  # file name wins

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from haversack.db.models import (
     Creator, File, Location, Model, Release, Rule, SourceRoot, Suggestion, Variant, VariantFile,
 )
-from haversack.intake.analyze import Analyzer, Seg, display_name, humanize, scope_skip, split_scope_key
+from haversack.intake.analyze import Analyzer, Seg, humanize, scope_skip, split_scope_key
 from haversack.intake.normalize import make_key, normalize_segment
 from haversack.intake.rules import Entry, RuleSet
 from haversack.intake.tokens import model_stem
@@ -213,14 +213,15 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
         while n < scope_skip(prefix) and n < len(segs) and segs[n].archive_id is None:
             n += 1
         segs = segs[n:]
-        idx = next((i for i in range(len(segs) - 1, -1, -1)
-                    if segs[i].norm.key == name_key and segs[i].cls.kind == "name"), None)
+        # The model folder is the outermost one carrying the model name ("Behir/" of "Behir/Behir 32mm/").
+        idx = next((i for i in range(len(segs)) if segs[i].key == name_key and segs[i].role == "name"), None)
         if idx is not None:
+            deepest = max(i for i in range(len(segs)) if segs[i].key == name_key and segs[i].role == "name")
             seg = segs[idx]
             if name is None or name.confidence < NAME_SEGMENT:
-                where = "archive" if seg.is_archive else "folder"
-                name = Draft("name", display_name(seg.norm.display), NAME_SEGMENT,
-                             ids.get("name_segment"), f'Name from {where} "{seg.norm.display}"')
+                where = "archive" if segs[deepest].is_archive else "folder"
+                name = Draft("name", segs[deepest].display, NAME_SEGMENT,
+                             ids.get("name_segment"), f'Name from {where} "{segs[deepest].norm.display}"')
             facts.scan(segs[:idx])
             folders[(loc.root_id, seg.archive_id, seg.folder, True)] = None
         else:
@@ -343,7 +344,7 @@ def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggesti
         result.append(s)
     if "name" not in pinned and "name" in wanted and model.name != wanted["name"][0].value:
         model.name = wanted["name"][0].value
-    confidence = model_confidence(model, drafts)
+    confidence = model_confidence(model, [d for d, _ in wanted.values()])  # rejected ones do not count
     if model.confidence != confidence:
         model.confidence = confidence
     session.flush()

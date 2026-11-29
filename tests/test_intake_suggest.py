@@ -130,3 +130,14 @@ def test_suggest_for_skips_accepted(env):
     before = env.session.scalar(select(func.count()).select_from(Suggestion))
     assert suggest_for(env.session, model, active_rules(env.session)) == []
     assert env.session.scalar(select(func.count()).select_from(Suggestion)) == before
+
+
+def test_rejected_creator_does_not_count_toward_confidence(env):
+    env.add({"Zed Patreon/Orc/Orc.stl": 100}).index().group()
+    orc = _model(env, "Orc")
+    assert orc.confidence == pytest.approx(0.6)
+    _pending(env, orc)["creator"].status = "rejected"
+    env.session.commit()
+    suggest_for(env.session, orc, active_rules(env.session))
+    env.session.commit()
+    assert orc.confidence == pytest.approx(0.72)  # name 0.8 x 0.9, as if no creator
