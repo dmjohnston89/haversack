@@ -160,6 +160,9 @@ def _restore(session: Session, snap: dict) -> None:
     for chunk in _chunks(rule_ids):  # suggestions made after the batch (e.g. by a regroup) lose the rule
         session.execute(update(Suggestion.__table__).where(Suggestion.__table__.c.rule_id.in_(chunk)).values(rule_id=None))
     _delete_ids(session, Rule.__table__, rule_ids)
+    for chunk in _chunks(created.get("disabled_rule", [])):  # rules a newer correction switched off
+        session.execute(update(Rule.__table__).where(Rule.__table__.c.id.in_(chunk)).values(enabled=True))
+    _upsert(session, CreatorAlias.__table__, created.get("deleted_creator_alias", []))
     for release_id in created.get("release", []):
         if not session.scalar(select(func.count()).select_from(Model).where(Model.release_id == release_id)):
             _delete_ids(session, Release.__table__, [release_id])
@@ -186,6 +189,15 @@ class _Batch:
 
     def note_created(self, kind: str, row_id: int) -> None:
         self.created.setdefault(kind, []).append(row_id)
+
+    def note_disabled(self, rule: Rule) -> None:
+        rule.enabled = False
+        self.created.setdefault("disabled_rule", []).append(rule.id)
+
+    def note_deleted_alias(self, alias: CreatorAlias) -> None:
+        self.created.setdefault("deleted_creator_alias", []).append(
+            {c.name: getattr(alias, c.name) for c in CreatorAlias.__table__.columns})
+        self.session.delete(alias)
 
     def correct(self, model_id: int | None, *, field: str | None = None, before=None, after=None,
                 suggestion_id: int | None = None, rule_id: int | None = None) -> None:
@@ -787,6 +799,29 @@ def _existing_alias_rule(session: Session, rule: Rule) -> Rule | None:
     return None
 
 
+def _override_older(b: _Batch, key: str, keep: str) -> None:
+    """The newest correction for a segment wins: switch off the enabled correction rules that say
+    something else about the same segment key (a creator alias, or noise vs bucket), so an older
+    one cannot keep outranking it. `keep` is "noise", "bucket" or "alias"; undo switches them back."""
+    session = b.session
+    for r in session.scalars(select(Rule).where(
+        Rule.kind.in_(("creator_alias", "noise_token")), Rule.origin == "correction", Rule.enabled.is_(True)
+    ).order_by(Rule.id)):
+        p = r.payload or {}
+        if r.kind == "creator_alias":
+            hit = keep != "alias" and p.get("pattern_type", "exact") == "exact" and make_key(p.get("pattern", "")) == key
+        else:
+            hit = p.get("value") == key and p.get("role") != keep
+        if hit:
+            b.note_disabled(r)
+    if keep != "alias":
+        for alias in session.scalars(select(CreatorAlias).where(
+            CreatorAlias.source == "correction", CreatorAlias.pattern_type == "exact", CreatorAlias.pattern == key
+        ).order_by(CreatorAlias.id)):
+            b.note_deleted_alias(alias)
+    session.flush()
+
+
 def _learn(session: Session, action: str, key: str, add) -> LearnResult:
     _begin(session)
     ids = _candidates_with(session, key)
@@ -809,6 +844,7 @@ def learn_segment(session: Session, segment_key: str, kind: str) -> LearnResult:
     rule = _segment_rule(segment_key, kind)
 
     def add(b: _Batch) -> Rule:
+        _override_older(b, rule.payload["value"], kind)
         existing = _existing_segment_rule(session, rule)
         if existing is not None:
             return existing
@@ -827,6 +863,7 @@ def learn_alias(session: Session, segment_key: str, creator_name: str) -> LearnR
     rule = _alias_rule(segment_key, creator_name)
 
     def add(b: _Batch) -> Rule:
+        _override_older(b, rule.payload["pattern"], "alias")
         creator = b.creator(rule.payload["creator"])
         rule.payload = {**rule.payload, "creator": creator.name}
         alias = session.scalars(select(CreatorAlias).where(
