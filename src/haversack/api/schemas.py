@@ -114,6 +114,7 @@ class InboxRow(BaseModel):
     root: str | None
     prefix: str  # the folder holding the model's files ("" at the root)
     thumbnail_file_id: int | None
+    print_type: str | None = None  # the set print type, else the pending suggestion
     variant_chips: list[VariantChip] = []  # one per variant, ordered by support, scale, edition
 
 

@@ -87,6 +87,10 @@ def _pending_value(session: Session, model_ids: list[int], field: str) -> dict[i
     return {mid: value for mid, value in rows}
 
 
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _folder(locs: list[Location]) -> str:
     dirs = [os.path.dirname(loc.rel_path) if loc.member_path is None else loc.rel_path for loc in locs]
     if not dirs:
@@ -183,6 +187,7 @@ def inbox_list(
     )}
     pending_creator = _pending_value(session, ids, "creator")
     pending_thumb = _pending_value(session, ids, "thumbnail")
+    pending_print = _pending_value(session, ids, "print_type")
     items = []
     for m in models:
         thumb = m.thumbnail_file_id
@@ -194,6 +199,7 @@ def inbox_list(
             files=file_counts.get(m.id, 0), variants=len(chips.get(m.id, [])), confidence=m.confidence,
             root=_root_of(m.scope_key), prefix=_folder(locs.get(m.id, [])), thumbnail_file_id=thumb,
             variant_chips=chips.get(m.id, []),
+            print_type=m.print_type or _str_or_none(pending_print.get(m.id)),
         ))
     return schemas.InboxPage(total=total, page=page, page_size=page_size, items=items)
 

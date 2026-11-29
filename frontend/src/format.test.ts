@@ -20,4 +20,10 @@ describe('chipLabel', () => {
     expect(chipLabel({ support: 'unsupported', scale_mm: 32, edition: null })).toBe('unsupported 32mm')
     expect(chipLabel({ support: 'unknown', scale_mm: 75, edition: 'bust' })).toBe('unknown 75mm bust')
   })
+
+  it('drops support on FDM models unless presupported', () => {
+    expect(chipLabel({ support: 'unknown', scale_mm: null, edition: null }, true)).toBe('fdm')
+    expect(chipLabel({ support: 'unsupported', scale_mm: 32, edition: null }, true)).toBe('32mm')
+    expect(chipLabel({ support: 'presupported', scale_mm: null, edition: null }, true)).toBe('presupported')
+  })
 })

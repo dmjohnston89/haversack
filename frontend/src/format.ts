@@ -20,8 +20,15 @@ export function formatDateTime(iso: string | null | undefined): string {
 }
 
 /** A variant chip's text: "presupported", "unsupported 32mm", "unknown 75mm bust" ("full" edition left out). */
-export function chipLabel(v: { support: string; scale_mm: number | null; edition: string | null }): string {
-  return [v.support, v.scale_mm ? `${v.scale_mm}mm` : null, v.edition && v.edition !== 'full' ? v.edition : null]
+/** A variant's chip text. On FDM models support means little, so only an explicit "presupported"
+ * is shown; a chip with nothing else to say reads "fdm". */
+export function chipLabel(
+  v: { support: string; scale_mm: number | null; edition: string | null },
+  fdm = false,
+): string {
+  const support = fdm && v.support !== 'presupported' ? null : v.support
+  const label = [support, v.scale_mm ? `${v.scale_mm}mm` : null, v.edition && v.edition !== 'full' ? v.edition : null]
     .filter(Boolean)
     .join(' ')
+  return label || 'fdm'
 }

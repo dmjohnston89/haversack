@@ -41,7 +41,7 @@ const columns = col.columns([
   col.display({ id: 'thumb', header: '', cell: ({ row }) => <Thumb fileId={row.original.thumbnail_file_id} /> }),
   col.accessor('name', { id: 'name', header: 'Name', cell: (c) => <strong>{c.getValue()}</strong> }),
   col.accessor('creator', { id: 'creator', header: 'Creator', cell: (c) => c.getValue() ?? <span className="muted">—</span> }),
-  col.display({ id: 'variants', header: 'Variants', cell: ({ row }) => <VariantChips variants={row.original.variant_chips} /> }),
+  col.display({ id: 'variants', header: 'Variants', cell: ({ row }) => <VariantChips variants={row.original.variant_chips} fdm={row.original.print_type === 'fdm'} /> }),
   col.accessor('files', { id: 'files', header: 'Files' }),
   col.accessor('confidence', { id: 'confidence', header: 'Confidence', cell: (c) => <ConfidenceBar value={c.getValue()} /> }),
   col.display({

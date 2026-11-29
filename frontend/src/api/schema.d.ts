@@ -553,6 +553,8 @@ export interface components {
             prefix: string;
             /** Thumbnail File Id */
             thumbnail_file_id: number | null;
+            /** Print Type */
+            print_type?: string | null;
             /**
              * Variant Chips
              * @default []

@@ -259,6 +259,15 @@ describe('Inbox page', () => {
     })
   })
 
+  it('hides support on FDM models except an explicit presupported', async () => {
+    detailOverride = { ...detail, print_type: 'fdm' }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await within(panel).findByRole('checkbox', { name: 'Select variant 32mm' })
+    expect(within(panel).getByRole('combobox', { name: 'Support for variant presupported' })).toBeInTheDocument()
+    expect(within(panel).queryByRole('combobox', { name: /Support for variant 32mm/ })).toBeNull()
+  })
+
   it('opens the details sheet on a row tap and closes it with Back', async () => {
     wrap(<Inbox />)
     const panel = await screen.findByRole('region', { name: 'Candidate details' })

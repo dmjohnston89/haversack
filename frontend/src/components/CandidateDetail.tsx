@@ -460,6 +460,8 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
   const [variants, setVariants] = useState<Set<number>>(new Set())
   const [files, setFiles] = useState<Set<number>>(new Set())
   const canSplit = d.status === 'candidate'
+  const printType = d.print_type ?? d.suggestions.find((s) => s.field === 'print_type' && s.status === 'pending')?.value
+  const fdm = printType === 'fdm'
   const toggle = (set: Set<number>, id: number) => {
     const next = new Set(set)
     if (!next.delete(id)) next.add(id)
@@ -474,7 +476,7 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
       <h3>Files by variant</h3>
       {canSplit && <p className={styles.hint}>Tick variants or files, then split them into a new model.</p>}
       {d.variants.map((v) => {
-        const label = chipLabel(v)
+        const label = chipLabel(v, fdm)
         const whole = variants.has(v.id)
         return (
           <div key={v.id} className={styles.variant}>
@@ -487,8 +489,8 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
                   onChange={() => setVariants(toggle(variants, v.id))}
                 />
               )}
-              <SupportChip variant={v} />
-              {d.status !== 'ignored' && (
+              <SupportChip variant={v} fdm={fdm} />
+              {d.status !== 'ignored' && (!fdm || v.support === 'presupported') && (
                 <select
                   className={styles.supportPick}
                   aria-label={`Support for variant ${label}`}

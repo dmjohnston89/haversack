@@ -7,16 +7,17 @@ const SUPPORT_CLASS: Record<string, string> = {
   unsupported: styles.unsupported,
 }
 
-export function SupportChip({ variant }: { variant: VariantChip }) {
-  return <span className={`${styles.chip} ${SUPPORT_CLASS[variant.support] ?? styles.unknown}`}>{chipLabel(variant)}</span>
+export function SupportChip({ variant, fdm = false }: { variant: VariantChip; fdm?: boolean }) {
+  const cls = fdm && variant.support !== 'presupported' ? styles.unknown : (SUPPORT_CLASS[variant.support] ?? styles.unknown)
+  return <span className={`${styles.chip} ${cls}`}>{chipLabel(variant, fdm)}</span>
 }
 
-export function VariantChips({ variants }: { variants: VariantChip[] }) {
+export function VariantChips({ variants, fdm = false }: { variants: VariantChip[]; fdm?: boolean }) {
   if (variants.length === 0) return <span className="muted">none</span>
   return (
     <span className={styles.chips}>
       {variants.map((v, i) => (
-        <SupportChip key={i} variant={v} />
+        <SupportChip key={i} variant={v} fdm={fdm} />
       ))}
     </span>
   )

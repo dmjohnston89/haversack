@@ -314,3 +314,36 @@ def test_set_support_action(client):
     assert "unsupported" not in {v["support"] for v in after["variants"]}
     assert client.post("/api/inbox/actions", json={**body, "value": "bogus"}).status_code == 422
     assert client.post("/api/inbox/actions", json={**body, "value": None}).status_code == 422
+
+
+def test_cli_inbox_resuggest(env, tmp_path):
+    from haversack.db.models import Suggestion
+
+    env.add({"Shield No AMS/Shield.stl": 100}).index().group()
+    (model,) = [m for m in env.models() if m.name == "Shield No AMS"]
+    pt = env.session.scalars(select(Suggestion).where(Suggestion.model_id == model.id,
+                                                      Suggestion.field == "print_type")).one()
+    pt.value = "either"  # as an older rule set suggested it
+    env.session.commit()
+    cfg = tmp_path / "haversack.toml"
+    cfg.write_text(
+        f'data_dir = "{env.cfg.data_dir.as_posix()}"\n'
+        f'[[roots]]\nname = "imp"\npath = "{env.src.as_posix()}"\nkind = "import"\n'
+    )
+    result = CliRunner().invoke(cli_app, ["inbox", "resuggest", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert f"Re-suggested {len(env.models())} candidate(s)." in result.output
+    env.session.expire_all()
+    pending = env.session.scalars(select(Suggestion).where(Suggestion.model_id == model.id,
+                                                           Suggestion.field == "print_type",
+                                                           Suggestion.status == "pending")).one()
+    assert pending.value == "fdm"
+
+
+def test_list_rows_carry_print_type(client):
+    rows = _by_name(client)
+    assert rows["Behir"]["print_type"] == "resin"  # presupported files: pending resin suggestion
+    behir = rows["Behir"]["id"]
+    body = {"action": "set_field", "ids": [behir], "field": "print_type", "value": "fdm"}
+    assert client.post("/api/inbox/actions", json=body).status_code == 200
+    assert _by_name(client)["Behir"]["print_type"] == "fdm"
