@@ -22,6 +22,12 @@ def rules():
         ("Goblin_Archer", "Goblin_Archer"),
         ("Pack (2).zip", "Pack"),
         ("myairbridge-Orc Pack", "Orc Pack"),
+        ("C++ Bust", "C++ Bust"),
+        ("C++ 50% Off", "C++ 50% Off"),
+        ("Orc%2BMage", "Orc+Mage"),
+        ("Warhammer - 40000", "Warhammer - 40000"),
+        ("Dragon - 20210315", "Dragon - 20210315"),
+        ("Dragon - 19991231", "Dragon - 19991231"),
     ],
 )
 def test_normalize_strips_copies_and_ids(rules, seg, display):

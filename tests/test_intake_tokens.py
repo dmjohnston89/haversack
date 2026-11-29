@@ -70,3 +70,48 @@ def test_fixture_paths_run_through_pipeline(rules):
             assert n.display and n.key
             classify_segment(n, rules)
         assert model_stem(fname, rules)
+
+
+@pytest.mark.parametrize(
+    "name, stem",
+    [
+        ("Shield Maiden.stl", "shield maiden"),
+        ("Head Hunter.stl", "head hunter"),
+        ("Wings of Fire.stl", "wings of fire"),
+        ("Base Camp.stl", "base camp"),
+        ("Behir_Body_v02.stl", "behir"),
+        ("Behir_Body_Shield.stl", "behir"),
+        ("Sandworm_Bust.stl", "sandworm"),
+        ("Tower_Base.stl", "tower"),
+        ("Models of Doom.stl", "models of doom"),
+        ("STL_Models of Doom.stl", "models of doom"),
+        ("3MF_Orc.3mf", "orc"),
+    ],
+)
+def test_model_stem_trailing_only(rules, name, stem):
+    assert model_stem(name, rules) == stem
+
+
+def test_tower_base_still_reports_part(rules):
+    assert detect_tokens("Tower_Base.stl", "stl", rules).part == "base"
+
+
+def test_model_stem_explicit_ext(rules):
+    assert model_stem("Ogre.Chief", rules, ext="") == "ogre chief"
+    assert model_stem("Ogre.Chief", rules, ext="stl") == "ogre chief"
+    assert model_stem("Ogre.stl", rules, ext="stl") == "ogre"
+
+
+def test_malformed_scale_regex_is_skipped():
+    rs = ruleset_from_rules([
+        {"kind": "variant_token", "name": "bad", "facet": "scale", "match": "regex", "value": r"(x)mm", "result": "scale_mm"},
+        {"kind": "variant_token", "name": "ok", "facet": "scale", "match": "regex", "value": r"(\d+)mm", "result": "scale_mm"},
+    ])
+    t = detect_tokens("Orc xmm 32mm", "stl", rs)
+    assert t.scale_mm == 32 and t.fired == (2,)
+
+
+def test_version_only_has_no_fired_rules(rules):
+    # version and format come from fixed syntax and the extension, not rules; callers label them.
+    t = detect_tokens("Orc_v3.stl", "stl", rules)
+    assert t.version == "v3" and t.format == "stl" and t.fired == ()

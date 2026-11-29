@@ -25,6 +25,8 @@ def rules():
         ("Telegram Downloads", "noise"),
         ("Heroes", "bucket"),
         ("Misc Models", "bucket"),
+        ("Heroes STL", "bucket"),
+        ("New Models", "bucket"),
         ("2021-03 - Tortles", "release"),
         ("Example Minis", "creator"),
         ("example_minis", "creator"),
@@ -37,8 +39,15 @@ def test_classify(rules, seg, kind):
 
 
 def test_creator_beats_release(rules):
-    n = normalize_segment("Example Minis", rules)
+    n = normalize_segment("2021-03 - Example Minis", rules)
+    assert n.date_hint == "2021-03"
     assert classify_segment(n, rules).kind == "creator"
+
+
+def test_release_beats_noise(rules):
+    n = normalize_segment("2021-03 - Supported", rules)
+    assert n.date_hint == "2021-03"
+    assert classify_segment(n, rules).kind == "release"
 
 
 def test_alias_pattern_types():

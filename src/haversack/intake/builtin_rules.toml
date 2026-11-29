@@ -373,7 +373,7 @@ pattern = '\s*#\d+\s*$'
 kind = "normalize"
 name = "site-id-dash-number"
 op = 'site_id'
-pattern = '\s+-\s+\d{5,}$'
+pattern = '\s+-\s+(?!(?:19|20)\d{6}$)\d{6,}$'
 
 [[rule]]
 kind = "normalize"

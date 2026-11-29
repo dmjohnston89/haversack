@@ -71,10 +71,11 @@ def classify_segment(norm: NormSeg, rules: RuleSet) -> SegClass:
     for e in rules.normalize:
         if e.value == "transfer_prefix" and e.regex is not None and e.regex.fullmatch(norm.key):
             return SegClass("noise", (e.rule_id,))
-    ids = _covered_by(norm, rules.noise_tokens)
-    if ids:
-        return SegClass("noise", tuple(ids))
-    ids = _covered_by(norm, rules.bucket_tokens)
-    if ids:
-        return SegClass("bucket", tuple(ids))
+    noise_only = _covered_by(norm, rules.noise_tokens)
+    if noise_only:
+        return SegClass("noise", tuple(noise_only))
+    # Mixed noise and bucket words ("Heroes STL", "New Models") are a bucket.
+    mixed = _covered_by(norm, rules.noise_tokens + rules.bucket_tokens)
+    if mixed:
+        return SegClass("bucket", tuple(mixed))
     return SegClass("name")

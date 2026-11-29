@@ -8,6 +8,7 @@ from urllib.parse import unquote_plus
 from haversack.intake.rules import Entry, RuleSet
 
 _SEPARATORS = re.compile(r"[_\-\s.]+")
+_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _TRIM = " _-."
 _MONTHS = {
     name: i
@@ -58,7 +59,7 @@ def normalize_segment(seg: str, rules: RuleSet) -> NormSeg:
 
     original = seg.strip()
     text = original
-    if "%" in text:
+    if _PERCENT_ESCAPE.search(text):
         for e in _ops(rules, "url_decode"):
             decoded = unquote_plus(text)
             if decoded != text:

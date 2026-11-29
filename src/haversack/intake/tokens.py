@@ -4,6 +4,7 @@ Matching is whole-token: text is split on non-alphanumerics (camelCase is not sp
 "supported" never matches inside "unsupported". Multi-word literals match as consecutive tokens.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 
@@ -11,6 +12,9 @@ from haversack.intake.rules import Entry, RuleSet
 
 _TOKEN = re.compile(r"[^\W_]+")
 _VERSION = re.compile(r"v\d+")
+_TOOL_PREFIXES = frozenset({"stl", "lys", "lychee", "chitubox", "obj", "3mf"})
+
+log = logging.getLogger(__name__)
 
 
 def tokenize(text: str) -> list[str]:
@@ -30,7 +34,9 @@ def find_phrase(tokens: list[str], phrase: list[str], start: int = 0) -> int:
 
 def strip_extension(filename: str, ext: str | None = None) -> str:
     """Drop a trailing extension: the given one, or any short alphanumeric one when `ext` is None."""
-    if ext:
+    if ext is not None:
+        if not ext.lstrip("."):
+            return filename
         suffix = "." + ext.lstrip(".")
         if filename.lower().endswith(suffix.lower()):
             return filename[: -len(suffix)]
@@ -83,7 +89,11 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
     for e in rules.scale_regexes:
         m = e.regex.search(spaced) if e.regex is not None else None
         if m and m.groups():
-            scale_mm = int(m.group(1))
+            try:
+                scale_mm = int(m.group(1))
+            except (TypeError, ValueError):
+                log.warning("skipping scale rule %s: group 1 is not an integer", e.rule_id)
+                continue
             note(e.rule_id)
             break
 
@@ -117,10 +127,15 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
     )
 
 
-def model_stem(filename: str, rules: RuleSet) -> str:
-    """Lower-case, single-spaced file stem without support, part, version and scale markers
-    or leading STL_/LYS_/CHITUBOX_-style prefixes. Never empty: falls back to the raw stem."""
-    stem = strip_extension(filename)
+def model_stem(filename: str, rules: RuleSet, ext: str | None = None) -> str:
+    """Lower-case, single-spaced file stem for grouping.
+
+    Support, version and scale markers and leading tool prefixes (STL_, LYS_, ...) are removed
+    anywhere/at the start. Part and edition words are removed only from the trailing run, and
+    never the first remaining token, so "Shield Maiden" and "Wings of Fire" keep their names.
+    Never empty: falls back to the raw stem. `ext` strips exactly that extension; None guesses.
+    """
+    stem = strip_extension(filename, ext) if ext is not None else strip_extension(filename)
     spaced = stem.replace("_", " ")
     raw = " ".join(tokenize(spaced)) or stem.strip().lower() or filename.strip().lower()
     for e in rules.scale_regexes:
@@ -139,15 +154,26 @@ def model_stem(filename: str, rules: RuleSet) -> str:
     for e in rules.support_tokens:
         if e.regex is None:
             mark(tokenize(e.value))
-    for e in rules.part_tokens:
-        mark(tokenize(e.value))
     for i, t in enumerate(tokens):
         if _VERSION.fullmatch(t):
             drop[i] = True
-    prefixes = {e.value for e in rules.noise_tokens if e.regex is None and len(tokenize(e.value)) == 1}
     for i, t in enumerate(tokens):
-        if t not in prefixes:
+        if t not in _TOOL_PREFIXES or i + 1 >= len(tokens):
             break
         drop[i] = True
-    kept = " ".join(t for t, d in zip(tokens, drop) if not d)
-    return kept or raw
+    kept = [t for t, d in zip(tokens, drop) if not d]
+
+    phrases = sorted(
+        (tokenize(e.value) for e in (*rules.part_tokens, *rules.edition_tokens) if e.regex is None),
+        key=len,
+        reverse=True,
+    )
+    while len(kept) > 1:
+        for phrase in phrases:
+            n = len(phrase)
+            if phrase and n < len(kept) and kept[-n:] == phrase:
+                kept = kept[:-n]
+                break
+        else:
+            break
+    return " ".join(kept) or raw
