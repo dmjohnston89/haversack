@@ -124,3 +124,52 @@
 .actions select {
   font-size: 0.8rem;
 }
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.3rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.15rem 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.78rem;
+}
+
+.chip button {
+  border: none;
+  background: none;
+  padding: 0 0.3rem;
+  cursor: pointer;
+}
+
+.unsorted {
+  margin-bottom: 0.75rem;
+}
+
+.unsorted h3 {
+  font-size: 0.9rem;
+  margin: 0 0 0.3rem;
+}
+
+.folders {
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0 0 0 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}

@@ -36,27 +36,43 @@ def _run(session: Session, fn, *args, **kwargs):
     return result
 
 
-def _out(row: SeedProposal) -> schemas.SeedProposalOut:
+def _folder_map(session: Session) -> dict[int, list[SeedProposal]]:
+    """Folder rows grouped by the category proposal they are mapped to (computed once per request)."""
+    out: dict[int, list[SeedProposal]] = {}
+    for f in session.scalars(select(SeedProposal).where(SeedProposal.kind == "folder", SeedProposal.parent_id.is_not(None))):
+        out.setdefault(f.parent_id, []).append(f)
+    return out
+
+
+def _out(row: SeedProposal, mapped: dict[int, list[SeedProposal]]) -> schemas.SeedProposalOut:
     data = row.data or {}
-    is_cat = row.kind == "category"
-    return schemas.SeedProposalOut(
+    common = dict(
         id=row.id, kind=row.kind, key=row.key, name=row.name, role=row.role, parent_id=row.parent_id,
         status=row.status, merged_into_id=row.merged_into_id, applied_id=row.applied_id,
-        folders=list(data.get("folders", [])) if is_cat else [],
-        folder_count=len(data.get("folders", [])) if is_cat else int(data.get("folders", 0)),
-        files=int(data.get("files", 0)),
-        spellings=[] if is_cat else store.spellings(row),
-        examples=list(data.get("examples", [])),
-        source=data.get("source"),
     )
+    if row.kind == "folder":
+        return schemas.SeedProposalOut(
+            **common, folders=[], folder_count=0, files=int(data.get("files", 0)), spellings=[], examples=[],
+            source=data.get("source"), pick=data.get("pick"))
+    if row.kind == "category":
+        kids = mapped.get(row.id, [])
+        paths = sorted(f.key for f in kids)
+        return schemas.SeedProposalOut(
+            **common, folders=paths, folder_count=len(paths),
+            files=sum(int((f.data or {}).get("files", 0)) for f in kids), spellings=[],
+            examples=list(data.get("examples", [])), source=data.get("source"), keywords=store.keywords(row))
+    return schemas.SeedProposalOut(
+        **common, folders=[], folder_count=int(data.get("folders", 0)), files=int(data.get("files", 0)),
+        spellings=store.spellings(row), examples=list(data.get("examples", [])), source=data.get("source"))
 
 
 @router.get("/proposals", response_model=list[schemas.SeedProposalOut])
-def proposals(session: SessionDep, kind: Literal["category", "creator"] | None = None) -> list[schemas.SeedProposalOut]:
+def proposals(session: SessionDep, kind: Literal["category", "creator", "folder"] | None = None) -> list[schemas.SeedProposalOut]:
     q = select(SeedProposal).order_by(SeedProposal.kind, SeedProposal.key)
     if kind is not None:
         q = q.where(SeedProposal.kind == kind)
-    return [_out(r) for r in session.scalars(q)]
+    mapped = _folder_map(session)
+    return [_out(r, mapped) for r in session.scalars(q)]
 
 
 @router.post("/scan", response_model=schemas.SeedScanOut)
@@ -68,12 +84,13 @@ def scan(request: Request, session: SessionDep) -> dict:
 def edit(proposal_id: int, body: schemas.SeedEditIn, session: SessionDep) -> schemas.SeedProposalOut:
     kwargs = body.model_dump(exclude_unset=True)
     row = _run(session, store.edit, proposal_id, **kwargs)
-    return _out(row)
+    return _out(row, _folder_map(session))
 
 
 @router.post("/categories", response_model=schemas.SeedProposalOut)
 def add_category(body: schemas.SeedCategoryIn, session: SessionDep) -> schemas.SeedProposalOut:
-    return _out(_run(session, store.add_category, body.name, body.parent_id))
+    row = _run(session, store.add_category, body.name, body.parent_id)
+    return _out(row, _folder_map(session))
 
 
 @router.post("/apply", response_model=schemas.SeedApplyOut)

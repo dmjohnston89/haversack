@@ -280,6 +280,8 @@ class SeedProposalOut(BaseModel):
     spellings: list[str]  # creators only
     examples: list[str]  # creators only
     source: str | None
+    keywords: list[str] = []  # categories only
+    pick: str | None = None  # folders: the classifier's node key
 
 
 class SeedEditIn(BaseModel):
@@ -291,6 +293,8 @@ class SeedEditIn(BaseModel):
     parent_id: int | None = None
     merged_into_id: int | None = None
     add_spelling: str | None = None
+    add_keyword: str | None = None
+    remove_keyword: str | None = None
 
 
 class SeedCategoryIn(BaseModel):
@@ -303,9 +307,15 @@ class SeedScanCounts(BaseModel):
     kept: int
 
 
+class SeedScanFolders(BaseModel):
+    mapped: int
+    unsorted: int
+
+
 class SeedScanOut(BaseModel):
     categories: SeedScanCounts
     creators: SeedScanCounts
+    folders: SeedScanFolders
 
 
 class SeedApplyCategories(BaseModel):

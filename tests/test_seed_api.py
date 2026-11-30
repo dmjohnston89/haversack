@@ -95,3 +95,34 @@ def test_seed_api_scan_edit_apply(client, env):
     assert rep["categories"]["confirmed"] == 3 and rep["curated_files"]["with_nas_copy"] == 1
     assert [t["path"] for t in rep["categories"]["tree"]] == [
         "Miniatures", "Miniatures › Knights", "Miniatures › Skeleton Lord"]
+
+
+def test_seed_api_folders_and_keywords(client):
+    scan = client.post("/api/seed/scan").json()
+    assert scan["folders"] == {"mapped": 12, "unsorted": 1}
+    folders = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "folder"}).json()}
+    assert len(folders) == 13
+    odd = folders["Minis/Odd Thing"]
+    assert odd["kind"] == "folder" and odd["parent_id"] is None and odd["pick"] is None
+    assert odd["files"] == 1 and odd["spellings"] == [] and odd["status"] == "proposed"
+    assert folders["Monsters"]["pick"] is not None
+
+    cats = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "category"}).json()}
+    heroes = cats[HEROES]
+    assert heroes["keywords"] and cats[SKELETON]["folder_count"] == 2
+
+    r = client.patch(f"/api/seed/proposals/{odd['id']}", json={"parent_id": heroes["id"]})
+    assert r.status_code == 200 and r.json()["parent_id"] == heroes["id"] and r.json()["status"] == "proposed"
+    again = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "category"}).json()}
+    assert "Minis/Odd Thing" in again[HEROES]["folders"] and again[HEROES]["files"] >= 2
+
+    creator = client.get("/api/seed/proposals", params={"kind": "creator"}).json()[0]
+    assert client.patch(f"/api/seed/proposals/{odd['id']}", json={"parent_id": creator["id"]}).status_code == 422
+    for body in ({"status": "confirmed"}, {"name": "X"}, {"add_keyword": "x"}, {"role": "set"}, {"add_spelling": "x"}):
+        assert client.patch(f"/api/seed/proposals/{odd['id']}", json=body).status_code == 422, body
+
+    r = client.patch(f"/api/seed/proposals/{heroes['id']}", json={"add_keyword": "Zork Knights"})
+    assert r.status_code == 200 and "Zork Knights" in r.json()["keywords"]
+    word = heroes["keywords"][0]
+    r = client.patch(f"/api/seed/proposals/{heroes['id']}", json={"remove_keyword": word})
+    assert word not in r.json()["keywords"] and "Zork Knights" in r.json()["keywords"]

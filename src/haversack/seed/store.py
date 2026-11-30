@@ -296,6 +296,9 @@ def edit(
 ) -> SeedProposal:
     """Apply the owner's edit. Any edit of a `proposed` entry confirms it unless a status is given."""
     row = _get(session, proposal_id)
+    if row.kind == "folder" and any(
+            v is not None for v in (name, status, role, merged_into_id, add_spelling, add_keyword, remove_keyword)):
+        raise ValueError("a folder can only be re-mapped (parent_id)")
     if status is not None and status not in STATUSES:
         raise ValueError(f"unknown status {status!r}")
     if status == "merged" and merged_into_id is None:
@@ -371,7 +374,7 @@ def edit(
             other.merged_into_id = target.id  # keep merges one level deep
     elif status is not None:
         row.status, row.merged_into_id = status, None
-    elif changed and row.status == "proposed":
+    elif changed and row.status == "proposed" and row.kind != "folder":
         row.status = "confirmed"
     row.edited = True
     session.flush()
