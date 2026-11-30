@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { api, ApiError, postInboxAction, unwrap, type InboxAction, type InboxRow } from '../api/client'
 import CandidateDetail, { type Run } from '../components/CandidateDetail'
 import CreatorInput from '../components/CreatorInput'
@@ -351,6 +351,9 @@ export default function Inbox() {
         <span className="muted">
           {list.data ? `${total.toLocaleString()} ${status === 'candidate' ? 'to review' : status}` : '…'}
         </span>
+        <Link to="/seed" className={styles.seedLink}>
+          Seed
+        </Link>
       </div>
 
       {addFiles.data && addFiles.data.length > 0 && (

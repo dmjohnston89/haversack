@@ -345,3 +345,8 @@
   background: var(--surface);
   color: var(--text);
 }
+
+.seedLink {
+  margin-left: auto;
+  font-size: 0.85rem;
+}

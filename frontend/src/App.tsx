@@ -5,6 +5,7 @@ import { api } from './api/client'
 import Duplicates from './pages/Duplicates'
 import Inbox from './pages/Inbox'
 import Jobs from './pages/Jobs'
+import Seed from './pages/Seed'
 import Sources from './pages/Sources'
 
 const LINKS: [string, string][] = [
@@ -95,6 +96,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Duplicates />} />
           <Route path="/inbox" element={<Inbox />} />
+          <Route path="/seed" element={<Seed />} />
           <Route path="/sources" element={<Sources />} />
           <Route path="/jobs" element={<Jobs />} />
         </Routes>
