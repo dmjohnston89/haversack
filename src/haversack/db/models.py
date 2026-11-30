@@ -207,6 +207,36 @@ class Category(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("category.id"))
     name: Mapped[str] = mapped_column(String)
+    source: Mapped[str] = mapped_column(String, default="manual", server_default="manual")  # seed | manual
+
+
+class ModelCategory(Base):
+    __tablename__ = "model_category"
+
+    model_id: Mapped[int] = mapped_column(ForeignKey("model.id", ondelete="CASCADE"), primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("category.id", ondelete="CASCADE"), primary_key=True)
+
+    __table_args__ = (Index("ix_model_category_category_id", category_id),)
+
+
+class SeedProposal(Base):
+    """A category or creator proposed from the curated folder tree; written to the library only once confirmed."""
+
+    __tablename__ = "seed_proposal"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String)  # category | creator
+    key: Mapped[str] = mapped_column(String)  # normalized; unique together with kind
+    name: Mapped[str] = mapped_column(String)  # editable display name
+    role: Mapped[str | None] = mapped_column(String)  # set | group | creature (categories)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("seed_proposal.id"))
+    status: Mapped[str] = mapped_column(String, default="proposed")  # proposed | confirmed | dropped | merged
+    merged_into_id: Mapped[int | None] = mapped_column(ForeignKey("seed_proposal.id"))
+    applied_id: Mapped[int | None] = mapped_column(Integer)  # the written category.id or creator.id
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # folders, files, spellings, examples, source
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    __table_args__ = (Index("uq_seed_proposal_kind_key", kind, key, unique=True),)
 
 
 class Model(Base):

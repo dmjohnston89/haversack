@@ -103,3 +103,8 @@ root = "downloads"
 dest = "Downloads"
 kinds = ["mesh", "slicer_project", "sliced", "archive"]
 check_archives = true
+
+# Optional: a curated folder tree whose structure seeds categories and creators.
+# [curated]
+# root = "nas"
+# prefix = "Curated/Sets"

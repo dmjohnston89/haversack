@@ -676,3 +676,24 @@ op = 'add_files'
 kind = "normalize"
 name = "release-date-led"
 op = 'release_date_led'
+
+[[rule]]
+kind = "normalize"
+name = "category-curated"
+op = 'category_curated'
+
+[[rule]]
+kind = "normalize"
+name = "purchased-curated"
+op = 'purchased_curated'
+
+[[rule]]
+kind = "normalize"
+name = "creator-hash-match"
+op = 'creator_hash_match'
+
+[[rule]]
+kind = "normalize"
+name = "creator-patreon-dash"
+op = 'creator_pattern'
+pattern = '^patreon\s*-\s*(?P<name>.+)$'
