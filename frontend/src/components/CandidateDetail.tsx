@@ -555,6 +555,11 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
                   <span className={styles.fileText}>
                     <span className={styles.fileName}>{baseName(f.path)}</span>
                     <span className={styles.filePath}>{f.path}</span>
+                    {f.support_rule && (
+                      <span className={styles.supportWhy}>
+                        {f.support_twin ? `twin of ${f.support_twin} (rule ${f.support_rule})` : `(rule ${f.support_rule})`}
+                      </span>
+                    )}
                   </span>
                   {f.part && <span className={styles.part}>{f.part}</span>}
                   {f.format && <span className={styles.format}>{f.format}</span>}

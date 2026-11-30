@@ -21,7 +21,7 @@ from haversack.api.routes import SessionDep
 from haversack.db.models import (
     Creator, File, Job, Location, Model, Release, SourceRoot, Suggestion, Variant, VariantFile,
 )
-from haversack.intake import actions
+from haversack.intake import actions, suggest
 from haversack.intake.analyze import Analyzer, split_scope_key
 from haversack.intake.preview3mf import embedded_preview
 from haversack.intake.rules import active_rules
@@ -260,6 +260,19 @@ def learn_preview(
     return schemas.PreviewOut(affected=n)
 
 
+def _twin_names(session: Session, file_ids: set[int]) -> dict[int, str]:
+    """Base name of each twin file, from its first live location."""
+    names: dict[int, str] = {}
+    if not file_ids:
+        return names
+    locs = session.scalars(
+        select(Location).where(Location.file_id.in_(file_ids), Location.missing.is_(False)).order_by(Location.id)
+    )
+    for loc in locs:
+        names.setdefault(loc.file_id, (loc.member_path or loc.rel_path).rsplit("/", 1)[-1])
+    return names
+
+
 @router.get("/inbox/{model_id}", response_model=schemas.InboxDetail)
 def inbox_detail(model_id: int, session: SessionDep) -> schemas.InboxDetail:
     model = session.get(Model, model_id)
@@ -274,6 +287,8 @@ def inbox_detail(model_id: int, session: SessionDep) -> schemas.InboxDetail:
         .where(Variant.model_id == model.id)
         .order_by(Variant.id, VariantFile.id)
     ).all()
+    support_labels = suggest.rule_labels(session, {vf.support_rule_id for _, vf, _, _ in rows if vf})
+    twin_names = _twin_names(session, {vf.support_twin_id for _, vf, _, _ in rows if vf and vf.support_twin_id})
     variants: dict[int, schemas.InboxVariantOut] = {}
     analyzer = Analyzer(active_rules(session), lambda i: session.get(Location, i))
     segments: dict[str, schemas.SegmentOut] = {}
@@ -297,6 +312,7 @@ def inbox_detail(model_id: int, session: SessionDep) -> schemas.InboxDetail:
                     )
         out.files.append(schemas.InboxFileOut(
             id=vf.id, file_id=vf.file_id, path=path, part=vf.part, format=vf.format, size=f.size if f else 0,
+            support_rule=support_labels.get(vf.support_rule_id), support_twin=twin_names.get(vf.support_twin_id),
         ))
     creator = session.get(Creator, model.creator_id) if model.creator_id else None
     release = session.get(Release, model.release_id) if model.release_id else None

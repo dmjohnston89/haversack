@@ -337,7 +337,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** File Content */
+        /**
+         * File Content
+         * @description An image file's bytes, or for a 3MF project the preview image stored inside it.
+         */
         get: operations["file_content_api_files__file_id__content_get"];
         put?: never;
         post?: never;
@@ -548,6 +551,10 @@ export interface components {
             format: string | null;
             /** Size */
             size: number;
+            /** Support Rule */
+            support_rule?: string | null;
+            /** Support Twin */
+            support_twin?: string | null;
         };
         /** InboxPage */
         InboxPage: {
