@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from haversack.db.models import (
 )
 from haversack.intake import actions
 from haversack.intake.analyze import Analyzer, split_scope_key
+from haversack.intake.preview3mf import embedded_preview
 from haversack.intake.rules import active_rules
 from haversack.intake.stats import inbox_stats
 from haversack.jobs.queue import enqueue
@@ -413,12 +414,10 @@ def _stream(path: Path) -> Iterator[bytes]:
             yield chunk
 
 
-@router.get("/files/{file_id}/content")
-def file_content(file_id: int, request: Request, session: SessionDep) -> StreamingResponse:
-    f = session.get(File, file_id)
-    media = IMAGE_TYPES.get((f.ext or "").lower()) if f is not None else None
-    if f is None or f.kind != "image" or media is None:
-        raise HTTPException(404, "no such image")
+_IMAGE_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"}
+
+
+def _paths(request: Request, session: Session, f: File) -> Iterator[Path]:
     locs = session.scalars(
         select(Location)
         .where(Location.file_id == f.id, Location.missing.is_(False))
@@ -427,8 +426,28 @@ def file_content(file_id: int, request: Request, session: SessionDep) -> Streami
     for loc in locs:
         path = _source_path(request, session, loc)
         if path is not None:
-            return StreamingResponse(
-                _stream(path), media_type=media,
-                headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
-            )
+            yield path
+
+
+@router.get("/files/{file_id}/content")
+def file_content(file_id: int, request: Request, session: SessionDep) -> Response:
+    """An image file's bytes, or for a 3MF project the preview image stored inside it."""
+    f = session.get(File, file_id)
+    ext = (f.ext or "").lower() if f is not None else ""
+    if f is not None and ext == "3mf":
+        for path in _paths(request, session, f):
+            try:
+                with open_ro(path) as fh:
+                    found = embedded_preview(fh)
+            except OSError:
+                continue  # try another copy
+            if found is not None:
+                return Response(found[1], media_type=found[0], headers=_IMAGE_HEADERS)
+            break  # every copy has the same bytes, so none has a preview
+        raise HTTPException(404, "no preview in this 3MF")
+    media = IMAGE_TYPES.get(ext)
+    if f is None or f.kind != "image" or media is None:
+        raise HTTPException(404, "no such image")
+    for path in _paths(request, session, f):
+        return StreamingResponse(_stream(path), media_type=media, headers=_IMAGE_HEADERS)
     raise HTTPException(404, "image not available")

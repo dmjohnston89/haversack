@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { VariantChip } from '../api/client'
 import { chipLabel } from '../format'
 import styles from './InboxBits.module.css'
@@ -43,9 +44,10 @@ export function ConfidenceBar({ value }: { value: number | null | undefined }) {
 
 export function Thumb({ fileId, size = 'small' }: { fileId: number | null | undefined; size?: 'small' | 'large' }) {
   const cls = `${styles.thumb} ${size === 'large' ? styles.large : ''}`
-  if (!fileId) {
+  const [failed, setFailed] = useState<number | null>(null) // e.g. a 3MF with no preview inside
+  if (!fileId || failed === fileId) {
     if (size === 'large') return null
     return <span className={`${cls} ${styles.noThumb}`} role="img" aria-label="No image" />
   }
-  return <img className={cls} src={`/api/files/${fileId}/content`} alt="" loading="lazy" />
+  return <img className={cls} src={`/api/files/${fileId}/content`} alt="" loading="lazy" onError={() => setFailed(fileId)} />
 }
