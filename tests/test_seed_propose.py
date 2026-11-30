@@ -1,7 +1,8 @@
 import pytest
 
 from haversack.intake.rules import load_builtin_rules, ruleset_from_rules
-from haversack.seed.propose import propose_categories, propose_creators
+from haversack.seed.propose import map_curated, node_key, propose_creators
+from haversack.seed.taxonomy import Node, Taxonomy, load_taxonomy
 
 
 @pytest.fixture(scope="module")
@@ -13,70 +14,129 @@ def by_key(cands):
     return {c.key: c for c in cands}
 
 
-def test_sets_and_creatures(rules):
-    cands = propose_categories([
-        "Monsters/Behir/Behir/Supported/Behir_Body.stl",
-        "Monsters/blue-slaad/blue_slaad.stl",
-        "Minis/Knight/knight.stl",
-    ], rules)
-    assert [(c.key, c.role) for c in cands] == [
-        ("minis", "set"), ("monsters", "set"),
-        ("monsters/behir", "creature"), ("monsters/blue slaad", "creature")]
-    k = by_key(cands)
-    assert k["monsters/behir"].name == "Behir"
-    assert k["monsters/blue slaad"].name == "Blue Slaad"
-    assert k["monsters/behir"].parent_key == "monsters" and k["monsters"].parent_key is None
+CREATURES = "miniatures/creatures"
+CURATED_TREE = [
+    "Monsters/Behir/b.stl",
+    "Monsters/Undead/Skeleton A/s.stl",
+    "Monsters/Undead/Skeleton B/s.stl",
+    "Monsters/Marshland/Toad/t.stl",
+    "Monsters/Marshland/Lizardfolk/l.stl",
+    "Monsters/Blue Slaad/x.stl",
+    "Monsters/blue-slaad/y.stl",
+    "Monsters/Quux/q.stl",
+    "Dice Things/tower.stl",
+    "Minis/Paladin Set/p.stl",
+    "Minis/Odd Thing/o.stl",
+]
 
 
-def test_group_folder(rules):
-    k = by_key(propose_categories(
-        ["Monsters/Aberrations/Nothic/n.stl", "Monsters/Aberrations/Gauth/g.stl"], rules))
-    assert k["monsters/aberrations"].role == "group"
-    assert k["monsters/aberrations"].parent_key == "monsters"
-    for name in ("nothic", "gauth"):
-        c = k[f"monsters/aberrations/{name}"]
-        assert c.role == "creature" and c.parent_key == "monsters/aberrations"
+@pytest.fixture(scope="module")
+def taxonomy():
+    return load_taxonomy()
 
 
-def test_creature_with_one_child_folder_is_not_a_group(rules):
-    k = by_key(propose_categories(["Monsters/Behir/Behir/b.stl"], rules))
-    assert k["monsters/behir"].role == "creature"
-    assert set(k) == {"monsters", "monsters/behir"}
+def mapped(paths, taxonomy, rules):
+    folders, creatures = map_curated(paths, taxonomy, rules)
+    return {f.path: f for f in folders}, {c.key: c for c in creatures}
 
 
-def test_support_subfolders_do_not_make_a_group(rules):
-    k = by_key(propose_categories(
-        ["Monsters/Behir/Supported/a.stl", "Monsters/Behir/Unsupported/b.stl"], rules))
-    assert k["monsters/behir"].role == "creature"
+def test_node_key():
+    assert node_key("Miniatures/Creatures/Undead") == "miniatures/creatures/undead"
+    assert node_key("Miniatures/Creatures/Giants & Ogres") == "miniatures/creatures/giants & ogres"
 
 
-def test_duplicate_spellings_merge(rules):
-    k = by_key(propose_categories(["Monsters/blue-slaad/a.stl", "Monsters/Blue Slaad/b.stl"], rules))
-    c = k["monsters/blue slaad"]
-    assert c.folders == ("Monsters/Blue Slaad", "Monsters/blue-slaad")
-    assert c.files == 2
+def test_map_curated(taxonomy, rules):
+    folders, creatures = mapped(CURATED_TREE, taxonomy, rules)
+    assert set(creatures) == {
+        f"{CREATURES}/monstrosities/behir", f"{CREATURES}/undead/skeleton",
+        f"{CREATURES}/beasts & animals/toad", f"{CREATURES}/goblinoids & orcs/lizardfolk",
+        f"{CREATURES}/aberrations/blue slaad", f"{CREATURES}/quux"}
+    behir = creatures[f"{CREATURES}/monstrosities/behir"]
+    assert (behir.name, behir.parent_key, behir.folders, behir.files) == (
+        "Behir", f"{CREATURES}/monstrosities", ("Monsters/Behir",), 1)
+    skeleton = creatures[f"{CREATURES}/undead/skeleton"]
+    assert (skeleton.name, skeleton.parent_key) == ("Skeleton", f"{CREATURES}/undead")
+    assert skeleton.folders == ("Monsters/Undead/Skeleton A", "Monsters/Undead/Skeleton B") and skeleton.files == 2
+    assert creatures[f"{CREATURES}/beasts & animals/toad"].parent_key == f"{CREATURES}/beasts & animals"
+    assert creatures[f"{CREATURES}/goblinoids & orcs/lizardfolk"].parent_key == f"{CREATURES}/goblinoids & orcs"
+    slaad = creatures[f"{CREATURES}/aberrations/blue slaad"]
+    assert (slaad.name, slaad.folders, slaad.files) == ("Blue Slaad", ("Monsters/Blue Slaad", "Monsters/blue-slaad"), 2)
+    assert creatures[f"{CREATURES}/quux"].parent_key == CREATURES
+
+    assert set(folders) == {
+        "Monsters", "Monsters/Behir", "Monsters/Undead", "Monsters/Undead/Skeleton A",
+        "Monsters/Undead/Skeleton B", "Monsters/Marshland/Toad", "Monsters/Marshland/Lizardfolk",
+        "Monsters/Blue Slaad", "Monsters/blue-slaad", "Monsters/Quux", "Dice Things",
+        "Minis/Paladin Set", "Minis/Odd Thing"}  # no row for Marshland (a habitat) or Minis (no match)
+    targets = {p: f.target_key for p, f in folders.items()}
+    assert targets["Monsters"] == CREATURES and folders["Monsters"].files == 8
+    assert (folders["Monsters"].phrase, folders["Dice Things"].phrase) == ("monster", "dice")
+    assert targets["Monsters/Behir"] == f"{CREATURES}/monstrosities/behir"
+    assert targets["Monsters/Undead"] == f"{CREATURES}/undead"
+    assert targets["Monsters/Undead/Skeleton A"] == targets["Monsters/Undead/Skeleton B"] == f"{CREATURES}/undead/skeleton"
+    assert targets["Monsters/Marshland/Toad"] == f"{CREATURES}/beasts & animals/toad"
+    assert targets["Monsters/Blue Slaad"] == targets["Monsters/blue-slaad"] == f"{CREATURES}/aberrations/blue slaad"
+    assert targets["Monsters/Quux"] == f"{CREATURES}/quux"
+    assert targets["Dice Things"] == "gaming accessories/dice"
+    assert targets["Minis/Paladin Set"] == "miniatures/characters/heroes"
+    assert targets["Minis/Odd Thing"] is None and folders["Minis/Odd Thing"].phrase is None
 
 
-def test_noise_cleaned_name(rules):
-    k = by_key(propose_categories(
-        ["Monsters/CultistSorcerer_32mm_Supported/c.stl", "Monsters/DD-yochlol-files/y.stl"], rules))
-    assert {c.name for c in k.values() if c.role == "creature"} == {"Cultist Sorcerer", "Yochlol"}
+def test_support_subfolders_do_not_make_a_container(taxonomy, rules):
+    _, creatures = mapped(["Monsters/Behir/Supported/a.stl", "Monsters/Behir/Unsupported/b.stl"], taxonomy, rules)
+    assert set(creatures) == {f"{CREATURES}/monstrosities/behir"}
+    assert creatures[f"{CREATURES}/monstrosities/behir"].files == 2
 
 
-def test_trailing_number_dropped(rules):
-    k = by_key(propose_categories(["Monsters/chain-devil-01/a.stl"], rules))
-    assert k["monsters/chain devil"].name == "Chain Devil"
+def test_creature_with_one_child_folder_is_a_creature(taxonomy, rules):
+    folders, creatures = mapped(["Monsters/Behir/Behir/b.stl"], taxonomy, rules)
+    assert set(creatures) == {f"{CREATURES}/monstrosities/behir"}
+    assert set(folders) == {"Monsters", "Monsters/Behir"}
 
 
-def test_dd_files_merges_with_plain_name(rules):
-    k = by_key(propose_categories(["Monsters/DD-yochlol-files/a.stl", "Monsters/Yochlol/b.stl"], rules))
-    c = k["monsters/yochlol"]
+def test_noise_cleaned_name(taxonomy, rules):
+    _, creatures = mapped(
+        ["Monsters/CultistSorcerer_32mm_Supported/c.stl", "Monsters/DD-yochlol-files/y.stl"], taxonomy, rules)
+    assert {c.name for c in creatures.values()} == {"Cultist Sorcerer", "Yochlol"}
+
+
+def test_trailing_number_dropped(taxonomy, rules):
+    _, creatures = mapped(["Monsters/chain-devil-01/a.stl"], taxonomy, rules)
+    assert creatures[f"{CREATURES}/fiends/chain devil"].name == "Chain Devil"
+
+
+def test_dd_files_merges_with_plain_name(taxonomy, rules):
+    _, creatures = mapped(["Monsters/DD-yochlol-files/a.stl", "Monsters/Yochlol/b.stl"], taxonomy, rules)
+    c = creatures[f"{CREATURES}/fiends/yochlol"]
     assert c.files == 2 and len(c.folders) == 2
 
 
-def test_other_sets_have_no_children(rules):
-    cands = propose_categories(["Minis/Knight/knight.stl"], rules)
-    assert [(c.key, c.role) for c in cands] == [("minis", "set")]
+def test_unmatched_set_with_loose_files_is_unsorted(taxonomy, rules):
+    folders, creatures = mapped(["Minis/loose.stl", "Minis/Odd Thing/o.stl", "Minis/Paladin/p.stl"], taxonomy, rules)
+    assert creatures == {}
+    assert {p: f.target_key for p, f in folders.items()} == {
+        "Minis": None, "Minis/Odd Thing": None, "Minis/Paladin": "miniatures/characters/heroes"}
+    assert folders["Minis"].files == 3
+
+
+def test_matched_set_maps_whole(taxonomy, rules):
+    folders, _ = mapped(["Dice Things/Tower/a.stl", "Dice Things/Odd/b.stl"], taxonomy, rules)
+    assert {p: f.target_key for p, f in folders.items()} == {"Dice Things": "gaming accessories/dice"}
+
+
+def test_parent_node_visits_children_under_it(rules):
+    tax = Taxonomy({
+        "Terrain": Node("Terrain", "Terrain", None, ("terrain",)),
+        "Terrain/Buildings": Node("Terrain/Buildings", "Buildings", "Terrain", ("tavern",)),
+        "Terrain/Nature": Node("Terrain/Nature", "Nature", "Terrain", ("tree",)),
+        "Props": Node("Props", "Props", None, ("barrel",)),
+    })
+    folders, _ = mapped(
+        ["Terrain Pack/Tavern/a.stl", "Terrain Pack/Thing/b.stl", "Terrain Pack/Big Tree/c.stl",
+         "Terrain Pack/Barrel/d.stl"], tax, rules)
+    # children whose name lands outside the set's node stay with the set's row
+    assert {p: f.target_key for p, f in folders.items()} == {
+        "Terrain Pack": "terrain", "Terrain Pack/Tavern": "terrain/buildings", "Terrain Pack/Big Tree": "terrain/nature"}
 
 
 def test_creator_from_patterns(rules):

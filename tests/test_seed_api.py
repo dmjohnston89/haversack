@@ -9,7 +9,7 @@ from haversack.api.app import create_app
 from haversack.api.seed import router as seed_router
 from haversack.db.models import Category
 from test_auth import build, hdr
-from test_seed_store import CURATED, NAS, SeedEnv
+from test_seed_store import CREATURES, CURATED, HEROES, MINI, NAS, SKELETON, TREE_NODES, SeedEnv
 
 
 @pytest.fixture
@@ -49,14 +49,16 @@ def test_seed_cross_site_blocked(client):
 def test_seed_api_scan_edit_apply(client, env):
     r = client.post("/api/seed/scan")
     assert r.status_code == 200, r.text
-    assert r.json() == {"categories": {"new": 8, "kept": 0}, "creators": {"new": 3, "kept": 0}}
+    assert r.json()["categories"] == {"new": TREE_NODES + CREATURES, "kept": 0}
+    assert r.json()["creators"] == {"new": 3, "kept": 0}
 
     cats = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "category"}).json()}
-    assert set(cats) >= {"monsters", "monsters/aberrations/nothic"}
-    nothic = cats["monsters/aberrations/nothic"]
-    assert nothic["folders"] == ["Monsters/Aberrations/Nothic"] and nothic["files"] == 1
-    assert nothic["folder_count"] == 1
+    assert set(cats) >= {MINI, SKELETON}
+    nothic = cats[SKELETON]
+    assert nothic["folders"] == ["Monsters/Undead/Skeleton A", "Monsters/Undead/Skeleton B"] and nothic["files"] == 2
+    assert nothic["folder_count"] == 2
     assert nothic["status"] == "proposed" and nothic["role"] == "creature"
+    assert client.get("/api/seed/proposals").status_code == 200  # folder rows included
     creators = client.get("/api/seed/proposals", params={"kind": "creator"}).json()
     a = next(p for p in creators if p["key"] == "creator a")
     assert a["spellings"] == ["Creator A"] and a["source"] == "pattern" and len(a["examples"]) == 2
@@ -64,10 +66,10 @@ def test_seed_api_scan_edit_apply(client, env):
     assert a["files"] >= 2
     assert client.get("/api/seed/proposals", params={"kind": "other"}).status_code == 422
 
-    monsters = cats["monsters"]["id"]
+    monsters = cats[MINI]["id"]
     r = client.patch(f"/api/seed/proposals/{monsters}", json={"status": "confirmed"})
     assert r.status_code == 200 and r.json()["status"] == "confirmed"
-    r = client.patch(f"/api/seed/proposals/{nothic['id']}", json={"name": "Nothic Seer", "parent_id": monsters})
+    r = client.patch(f"/api/seed/proposals/{nothic['id']}", json={"name": "Skeleton Lord", "parent_id": monsters})
     assert r.status_code == 200
     assert (r.json()["status"], r.json()["parent_id"]) == ("confirmed", monsters)
     r = client.patch(f"/api/seed/proposals/{nothic['id']}", json={"parent_id": None})
@@ -78,7 +80,7 @@ def test_seed_api_scan_edit_apply(client, env):
     assert client.patch(f"/api/seed/proposals/{a['id']}", json={"add_spelling": "CA Minis"}).json()["spellings"] == [
         "Creator A", "CA Minis"]
 
-    r = client.post("/api/seed/categories", json={"name": "Knights", "parent_id": cats["minis"]["id"]})
+    r = client.post("/api/seed/categories", json={"name": "Knights", "parent_id": cats[HEROES]["id"]})
     assert r.status_code == 200 and r.json()["status"] == "confirmed"
     assert client.post("/api/seed/categories", json={"name": "", "parent_id": None}).status_code == 422
 
@@ -87,8 +89,9 @@ def test_seed_api_scan_edit_apply(client, env):
     assert r.json() == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 1, "linked": 0, "aliases": 2}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
     env.session.expire_all()
     names = {c.name for c in env.session.scalars(select(Category))}
-    assert names == {"Monsters", "Nothic Seer", "Knights"}  # Knights under an unconfirmed set: top level
+    assert names == {"Miniatures", "Skeleton Lord", "Knights"}  # Knights: under Miniatures, its nearest confirmed ancestor
 
     rep = client.get("/api/seed/report").json()
     assert rep["categories"]["confirmed"] == 3 and rep["curated_files"]["with_nas_copy"] == 1
-    assert [t["path"] for t in rep["categories"]["tree"]] == ["Knights", "Monsters", "Monsters › Nothic Seer"]
+    assert [t["path"] for t in rep["categories"]["tree"]] == [
+        "Miniatures", "Miniatures › Knights", "Miniatures › Skeleton Lord"]

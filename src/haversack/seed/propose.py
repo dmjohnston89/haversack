@@ -1,4 +1,5 @@
-"""Pure proposers for the curated-folder import: a category tree and creator candidates from paths."""
+"""Pure proposers for the curated-folder import: curated folders mapped onto the built-in tree, and
+creator candidates from paths."""
 
 import re
 from collections import Counter
@@ -7,17 +8,25 @@ from dataclasses import dataclass
 from haversack.intake.analyze import Analyzer, humanize
 from haversack.intake.normalize import make_key, normalize_segment
 from haversack.intake.rules import RuleSet
+from haversack.seed.taxonomy import Taxonomy, normalize
 
 _THUMBNAIL = re.compile(r"(?i)^product[ _]thumbnails?_([^_]+)_")
 _SOURCE_ORDER = {"pattern": 0, "thumbnail": 1, "release-parent": 2}
 
 
 @dataclass(frozen=True)
-class CategoryCandidate:
-    key: str
+class FolderCandidate:
+    path: str  # relative to the curated prefix
+    files: int  # mesh paths beneath it
+    target_key: str | None  # the category proposal key it maps to; None = Unsorted
+    phrase: str | None  # the keyword phrase that placed it, if a keyword did
+
+
+@dataclass(frozen=True)
+class CreatureCandidate:
+    key: str  # <family key>/<make_key(name)>
     name: str
-    role: str  # set | group | creature
-    parent_key: str | None
+    parent_key: str  # the family (or Miniatures/Creatures) node key
     folders: tuple[str, ...]
     files: int
 
@@ -57,54 +66,129 @@ def clean_creature_name(display: str, key: str = "") -> str:
     return " ".join(w[:1].upper() + w[1:] if w.islower() else w for w in words)
 
 
-def propose_categories(paths: list[str], rules: RuleSet) -> list[CategoryCandidate]:
+CREATURES = "Miniatures/Creatures"
+_MAX_DEPTH = 4
+_TRAIL_TOKEN = re.compile(r"^(?:[A-Za-z]|\d+)$")
+
+
+def node_key(path: str) -> str:
+    """A tree node's proposal key: `make_key` of each segment, joined by "/"."""
+    return "/".join(make_key(seg) for seg in path.split("/"))
+
+
+def creature_name(display: str, key: str = "") -> str:
+    """`clean_creature_name`, then a single trailing letter or number token dropped from a longer name
+    ("Skeleton A" -> "Skeleton"), so numbered variants merge."""
+    name = clean_creature_name(display, key)
+    words = name.split()
+    if len(words) > 1 and _TRAIL_TOKEN.match(words[-1]):
+        name = " ".join(words[:-1])
+    return name
+
+
+def map_curated(
+    paths: list[str], taxonomy: Taxonomy, rules: RuleSet,
+) -> tuple[list[FolderCandidate], list[CreatureCandidate]]:
+    """Map curated folders onto the built-in tree. Each top-level folder is classified by its own name;
+    a match maps it whole, otherwise its children are tried the same way. Under a creature node
+    ("Monsters"), child folders are named creatures, family folders ("Undead") or habitat folders
+    ("Marshland", no row of its own). Only a folder's own name is ever classified."""
     analyzer = Analyzer(rules, lambda _id: None)
-
-    def model(raw: str, clean: bool = True) -> tuple[str, str]:
-        seg = analyzer.seg(raw, None, "")
-        name = clean_creature_name(seg.display, seg.key) if clean else seg.display or humanize(seg.key)
-        return make_key(name), name
-
-    split = sorted(p.strip("/").split("/") for p in paths if p.strip("/"))
-    # (set, second) -> child folders that hold files (name-like only); files sitting directly in second
-    folder_children: dict[tuple[str, str], set[str]] = {}
-    direct_files: set[tuple[str, str]] = set()
-    for parts in split:
-        if len(parts) == 3:
-            direct_files.add((parts[0], parts[1]))
-        elif len(parts) >= 4 and analyzer.seg(parts[2], None, "").role == "name":
-            folder_children.setdefault((parts[0], parts[1]), set()).add(model(parts[2])[0])
-
-    acc: dict[str, dict] = {}
-
-    def add(key: str, name: str, role: str, parent: str | None, folder: str) -> None:
-        c = acc.setdefault(key, {"name": name, "role": role, "parent": parent, "folders": set(), "files": 0})
-        c["folders"].add(folder)
-        c["files"] += 1
-
-    for parts in split:
-        if len(parts) < 2:
+    kids: dict[str, set[str]] = {}
+    direct: set[str] = set()  # folders holding a file directly
+    files: Counter[str] = Counter()
+    for p in paths:
+        dirs = p.strip("/").split("/")[:-1]
+        if not dirs:
             continue
-        set_key, set_name = model(parts[0], clean=False)
-        add(set_key, set_name, "set", None, parts[0])
-        if set_key != "monsters" or len(parts) < 3:
-            continue
-        second = (parts[0], parts[1])
-        is_group = len(folder_children.get(second, ())) >= 2 and second not in direct_files
-        second_key, second_name = model(parts[1])
-        if not is_group:
-            add(f"{set_key}/{second_key}", second_name, "creature", set_key, f"{parts[0]}/{parts[1]}")
-            continue
-        group_key = f"{set_key}/{second_key}"
-        add(group_key, second_name, "group", set_key, f"{parts[0]}/{parts[1]}")
-        if len(parts) >= 4 and analyzer.seg(parts[2], None, "").role == "name":
-            ck, cn = model(parts[2])
-            add(f"{group_key}/{ck}", cn, "creature", group_key, f"{parts[0]}/{parts[1]}/{parts[2]}")
+        direct.add("/".join(dirs))
+        for i in range(len(dirs)):
+            folder = "/".join(dirs[: i + 1])
+            kids.setdefault("/".join(dirs[:i]), set()).add(folder)
+            files[folder] += 1
 
-    return [
-        CategoryCandidate(key, c["name"], c["role"], c["parent"], tuple(sorted(c["folders"])), c["files"])
-        for key, c in sorted(acc.items())
+    def name(folder: str) -> str:
+        return folder.rsplit("/", 1)[-1]
+
+    def depth(folder: str) -> int:
+        return folder.count("/") + 1
+
+    def children(folder: str) -> list[str]:
+        return sorted(kids.get(folder, ()))
+
+    def parent_of(path: str) -> str | None:
+        node = taxonomy.nodes.get(path)
+        return node.parent if node is not None else None
+
+    def is_family(path: str) -> bool:
+        return parent_of(path) == CREATURES
+
+    def names_node(text: str, path: str) -> bool:
+        node = taxonomy.nodes[path]
+        words = normalize(text)
+        return words == normalize(node.name) or any(words == normalize(k) for k in node.keywords)
+
+    rows: list[FolderCandidate] = []
+    found: dict[str, dict] = {}
+
+    def row(folder: str, key: str | None, phrase: str | None) -> None:
+        rows.append(FolderCandidate(folder, files[folder], key, phrase))
+
+    def visit(folder: str, inherited: str | None) -> None:
+        m = taxonomy.classify(name(folder))
+        node, phrase = m if m else (None, None)
+        sub = children(folder) if depth(folder) < _MAX_DEPTH else []
+        if node is not None and (node == CREATURES or is_family(node)) and sub:
+            row(folder, node_key(node), phrase)
+            for child in sub:
+                creature_or_container(child, node)
+        elif node is not None and not taxonomy.is_leaf(node) and sub:
+            row(folder, node_key(node), phrase)
+            for child in sub:
+                cm = taxonomy.classify(name(child))
+                if cm and cm[0].startswith(node + "/"):
+                    visit(child, node)
+        elif node is not None:
+            row(folder, node_key(node), phrase)
+        elif sub:
+            if folder in direct:  # loose files beside the child folders
+                row(folder, node_key(inherited) if inherited else None, None)
+            for child in sub:
+                visit(child, inherited)
+        else:
+            row(folder, node_key(inherited) if inherited else None, None)
+
+    def creature_or_container(folder: str, family: str) -> None:
+        m = taxonomy.classify(name(folder))
+        path, phrase = m if m else (None, None)
+        named = [c for c in children(folder) if analyzer.seg(name(c), None, "").role == "name"]
+        if len(named) >= 2 and folder not in direct and depth(folder) < _MAX_DEPTH:
+            fam = path if path and is_family(path) and names_node(name(folder), path) else None
+            if fam:
+                row(folder, node_key(fam), phrase)
+            for child in named:
+                creature_or_container(child, fam or family)
+            return
+        own = path is not None and is_family(path)
+        fam = path if own else family
+        seg = analyzer.seg(name(folder), None, "")
+        cname = creature_name(seg.display, seg.key)
+        if not make_key(cname):
+            row(folder, node_key(fam), phrase if own else None)
+            return
+        key = f"{node_key(fam)}/{make_key(cname)}"
+        c = found.setdefault(key, {"name": cname, "parent": node_key(fam), "folders": []})
+        c["folders"].append(folder)
+        row(folder, key, phrase if own else None)
+
+    for top in children(""):
+        visit(top, None)
+
+    creatures = [
+        CreatureCandidate(key, c["name"], c["parent"], tuple(sorted(c["folders"])), sum(files[f] for f in c["folders"]))
+        for key, c in sorted(found.items())
     ]
+    return sorted(rows, key=lambda r: r.path), creatures
 
 
 def propose_creators(

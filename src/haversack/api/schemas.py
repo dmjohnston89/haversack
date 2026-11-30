@@ -266,7 +266,7 @@ class InboxStatsOut(BaseModel):
 
 class SeedProposalOut(BaseModel):
     id: int
-    kind: Literal["category", "creator"]
+    kind: Literal["category", "creator", "folder"]
     key: str
     name: str
     role: str | None

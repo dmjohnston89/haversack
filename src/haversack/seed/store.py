@@ -3,6 +3,7 @@
 Only `apply_confirmed` writes Category / Creator / CreatorAlias / Rule rows, and only for confirmed proposals.
 """
 
+import logging
 import re
 from collections.abc import Callable, Iterable
 
@@ -15,9 +16,10 @@ from haversack.db.models import (
 )
 from haversack.intake.normalize import make_key
 from haversack.intake.rules import RuleSet, active_rules
-from haversack.seed.propose import propose_categories, propose_creators
+from haversack.seed.propose import map_curated, node_key, propose_creators
+from haversack.seed.taxonomy import Taxonomy, load_taxonomy
 
-KINDS = ("category", "creator")
+KINDS = ("category", "creator", "folder")
 STATUSES = ("proposed", "confirmed", "dropped", "merged")
 ROLES = ("set", "group", "creature")
 CATEGORY_FILE_KINDS = ("mesh", "slicer_project", "sliced")
@@ -25,6 +27,9 @@ CREATOR_FILE_KINDS = (*CATEGORY_FILE_KINDS, "image")  # images for product-thumb
 CREATOR_ROOT_KINDS = ("library", "consolidated")
 PATH_SEP = " › "
 _CHUNK = 900
+RETIRED_ROLES = ("set", "group", "creature")  # untouched curated proposals of these roles go on scan
+
+log = logging.getLogger(__name__)
 
 
 class NotFound(LookupError):
@@ -81,41 +86,125 @@ def _untouched(row: SeedProposal) -> bool:
     return row.status == "proposed" and not row.edited
 
 
+def _taxonomy(config: Config) -> Taxonomy:
+    """The built-in tree plus the local keywords file; an unreadable or malformed file is logged and skipped."""
+    extra = config.curated.keywords if config.curated is not None else None
+    if extra is None:
+        return load_taxonomy(None)
+    try:
+        return load_taxonomy(extra)
+    except Exception as exc:  # noqa: BLE001 - a bad local file must not break the scan
+        log.warning("keywords file %s skipped (%s: %s); using the built-in keywords only",
+                    extra, type(exc).__name__, exc)
+        return load_taxonomy(None)
+
+
+def _retire(session: Session, doomed: list[SeedProposal]) -> None:
+    """Delete `doomed` proposals; rows under them move to their nearest surviving ancestor."""
+    if not doomed:
+        return
+    gone = {r.id: r for r in doomed}
+
+    def survivor(pid: int | None) -> int | None:
+        seen: set[int] = set()
+        while pid in gone and pid not in seen:
+            seen.add(pid)
+            pid = gone[pid].parent_id
+        return pid if pid not in gone else None
+
+    for row in session.scalars(select(SeedProposal).where(SeedProposal.parent_id.in_(list(gone)))).all():
+        if row.id not in gone:
+            row.parent_id = survivor(row.parent_id)
+    for row in doomed:
+        row.parent_id = None
+    session.flush()
+    for row in doomed:
+        session.delete(row)
+    session.flush()
+
+
 def scan(session: Session, config: Config) -> dict:
-    """Propose categories (from the curated tree) and creators (from library/consolidated roots) and
-    upsert them by (kind, key). Reviewed rows (edited, or no longer `proposed`) keep their review state;
-    only their folders/files/examples/spellings are refreshed. Rows the proposers no longer find stay."""
+    """Propose categories (the built-in tree, plus creatures from the curated folders), map curated folders
+    onto them (`folder` rows), and propose creators (from library/consolidated roots); upsert all by
+    (kind, key). Reviewed rows (edited, or no longer `proposed`) keep their review state (name, status,
+    parent); only their data is refreshed. Untouched curated categories and folders the scan no longer
+    finds are deleted, which retires the proposals of the old folder-derived scheme."""
     if config.curated is None:
         raise ValueError("no [curated] section in the config")
     rules = active_rules(session)
+    taxonomy = _taxonomy(config)
     existing = {(r.kind, r.key): r for r in session.scalars(select(SeedProposal))}
-    out = {"categories": {"new": 0, "kept": 0}, "creators": {"new": 0, "kept": 0}}
+    out = {"categories": {"new": 0, "kept": 0}, "creators": {"new": 0, "kept": 0},
+           "folders": {"mapped": 0, "unsorted": 0}}
 
-    # categories
+    # categories: the tree's nodes, then curated creatures
     paths = [p for _, p in _curated_locations(session, config, CATEGORY_FILE_KINDS)]
+    folder_cands, creature_cands = map_curated(paths, taxonomy, rules)
+    found: list[tuple[str, str, str, str | None, dict, str]] = [
+        (node_key(path), node.name, "set" if node.parent is None else "group",
+         node_key(node.parent) if node.parent else None, {"keywords": list(node.keywords)}, "taxonomy")
+        for path, node in taxonomy.nodes.items()
+    ]
+    found += [
+        (c.key, c.name, "creature", c.parent_key,
+         {"keywords": [c.name], "folders": list(c.folders), "files": c.files}, "curated")
+        for c in creature_cands
+    ]
     parents: list[tuple[SeedProposal, str | None]] = []
-    for c in propose_categories(paths, rules):
-        fresh = {"folders": list(c.folders), "files": c.files}
-        row = existing.get(("category", c.key))
+    for key, name, role, parent_key, fresh, source in found:
+        row = existing.get(("category", key))
         if row is None:
-            row = SeedProposal(kind="category", key=c.key, name=c.name, role=c.role, status="proposed",
-                               data={**fresh, "source": "curated"}, edited=False)
+            row = SeedProposal(kind="category", key=key, name=name, role=role, status="proposed",
+                               data={**fresh, "source": source}, edited=False)
             session.add(row)
-            existing[("category", c.key)] = row
+            existing[("category", key)] = row
             out["categories"]["new"] += 1
-            parents.append((row, c.parent_key))
+            parents.append((row, parent_key))
         else:
             out["categories"]["kept"] += 1
             if _untouched(row):
-                row.name, row.role = c.name, c.role
-                row.data = {**(row.data or {}), **fresh, "source": "curated"}
-                parents.append((row, c.parent_key))
+                row.name, row.role = name, role
+                row.data = {**(row.data or {}), **fresh, "source": source}
+                parents.append((row, parent_key))
             else:
                 row.data = {**(row.data or {}), **fresh}
     session.flush()
     for row, parent_key in parents:
         parent = existing.get(("category", parent_key)) if parent_key else None
         row.parent_id = parent.id if parent is not None else None
+
+    # folders: mapped to their category; a re-mapped (edited) folder keeps its mapping
+    for f in folder_cands:
+        fresh = {"files": f.files, "pick": f.target_key, "phrase": f.phrase}
+        target = existing.get(("category", f.target_key)) if f.target_key else None
+        row = existing.get(("folder", f.path))
+        if row is None:
+            row = SeedProposal(kind="folder", key=f.path, name=f.path.rsplit("/", 1)[-1], status="proposed",
+                               data=fresh, edited=False)
+            session.add(row)
+            existing[("folder", f.path)] = row
+        if not row.edited:
+            row.name, row.data = f.path.rsplit("/", 1)[-1], fresh
+            row.parent_id = target.id if target is not None else None
+        else:
+            row.data = {**(row.data or {}), **fresh}
+    session.flush()
+
+    # retire what the scan no longer finds, unless the owner reviewed it
+    produced_folders = {f.path for f in folder_cands}
+    _retire(session, [r for (kind, key), r in existing.items()
+                      if kind == "folder" and key not in produced_folders and not r.edited])
+    produced = {key for key, *_ in found}
+    merge_targets = set(session.scalars(select(SeedProposal.merged_into_id).where(
+        SeedProposal.merged_into_id.is_not(None))))
+    _retire(session, [
+        r for (kind, key), r in existing.items()
+        if kind == "category" and key not in produced and _untouched(r) and r.role in RETIRED_ROLES
+        and (r.data or {}).get("source") == "curated" and r.id not in merge_targets and r.applied_id is None
+    ])
+    for f in folder_cands:
+        row = existing[("folder", f.path)]
+        out["folders"]["mapped" if row.parent_id is not None else "unsorted"] += 1
 
     # creators
     by_key: dict[str, Creator] = {}
@@ -217,13 +306,14 @@ def edit(
         row.role = role
         changed = True
     if parent_id is not ...:
-        if row.kind != "category":
-            raise ValueError("only categories have a parent")
+        if row.kind not in ("category", "folder"):
+            raise ValueError("only categories and folders have a parent")
         if parent_id is not None:
             parent = _target(session, parent_id, "parent_id")
             if parent.kind != "category":
-                raise ValueError("a category's parent must be a category")
-            if parent.id == row.id or any(a.id == row.id for a in _ancestors(session, parent)):
+                raise ValueError(f"a {row.kind}'s parent must be a category")
+            if row.kind == "category" and (
+                    parent.id == row.id or any(a.id == row.id for a in _ancestors(session, parent))):
                 raise ValueError("a category cannot sit under itself")
         row.parent_id = parent_id
         changed = True
@@ -239,6 +329,8 @@ def edit(
         row.data = data
         changed = True
     if merged_into_id is not None:
+        if row.kind == "folder":
+            raise ValueError("folders cannot be merged")
         target = _target(session, merged_into_id, "merged_into_id")
         if target.kind != row.kind:
             raise ValueError(f"cannot merge a {row.kind} into a {target.kind}")
@@ -488,9 +580,13 @@ def apply_confirmed(session: Session) -> dict:
 
 
 def category_tree(session: Session) -> list[dict]:
-    """Confirmed categories with their Category id (None before apply), ` › `-joined path, files
-    (their own plus merged duplicates') and folders, ordered by path."""
+    """Confirmed categories with their Category id (None before apply), ` › `-joined path, and the folder
+    rows mapped to them (their own plus merged duplicates'): folder paths and summed files, ordered by path."""
     cats = {r.id: r for r in session.scalars(select(SeedProposal).where(SeedProposal.kind == "category"))}
+    mapped: dict[int, list[SeedProposal]] = {}
+    for f in session.scalars(select(SeedProposal).where(
+            SeedProposal.kind == "folder", SeedProposal.parent_id.is_not(None))):
+        mapped.setdefault(f.parent_id, []).append(f)
     merged: dict[int, list[SeedProposal]] = {}
     for r in cats.values():
         if r.status == "merged":
@@ -507,14 +603,14 @@ def category_tree(session: Session) -> list[dict]:
             seen.add(p.id)
             names.append(p.name)
             p = _confirmed_parent(cats, p)
-        group = [row, *merged.get(row.id, [])]
+        folders = [f for r in (row, *merged.get(row.id, [])) for f in mapped.get(r.id, [])]
         out.append({
             "id": row.applied_id,
             "proposal_id": row.id,
             "name": row.name,
             "path": PATH_SEP.join(reversed(names)),
-            "files": sum(int((r.data or {}).get("files", 0)) for r in group),
-            "folders": sorted({f for r in group for f in (r.data or {}).get("folders", [])}),
+            "files": sum(int((f.data or {}).get("files", 0)) for f in folders),
+            "folders": sorted({f.key for f in folders}),
         })
     return sorted(out, key=lambda t: (t["path"].lower(), t["proposal_id"]))
 
@@ -595,22 +691,25 @@ def _alias_matcher(session: Session) -> Callable[[str], bool]:
 
 
 def category_for_path(session: Session, curated_rel_path: str) -> int | None:
-    """The Category id for a path relative to the curated prefix: that of the deepest category proposal
-    whose folders hold the path. A merged proposal stands for its merge target; a dropped or proposed
+    """The Category id for a path relative to the curated prefix: that of the category the deepest folder
+    row holding the path maps to. A merged proposal stands for its merge target; a dropped or proposed
     one (or a confirmed one not yet applied) gives way to its nearest confirmed, applied ancestor.
-    None when nothing qualifies: an unconfirmed proposal never decides a category."""
-    path = curated_rel_path.strip("/")
+    None when nothing qualifies or the folder is Unsorted: an unconfirmed proposal never decides a category."""
+    parts = [p for p in curated_rel_path.strip("/").split("/") if p]
+    prefixes = ["/".join(parts[: i + 1]) for i in range(len(parts))]
+    if not prefixes:
+        return None
+    rows = session.scalars(
+        select(SeedProposal).where(SeedProposal.kind == "folder", SeedProposal.key.in_(prefixes))).all()
+    if not rows:
+        return None
+    deepest = max(rows, key=lambda r: r.key.count("/"))
+    if deepest.parent_id is None:
+        return None
     cats = {r.id: r for r in session.scalars(
         select(SeedProposal).where(SeedProposal.kind == "category").order_by(SeedProposal.id))}
-    best: SeedProposal | None = None
-    depth = -1
-    for row in cats.values():
-        for folder in (row.data or {}).get("folders") or []:
-            folder = folder.strip("/")
-            if folder and (path == folder or path.startswith(folder + "/")) and folder.count("/") > depth:
-                best, depth = row, folder.count("/")
     seen: set[int] = set()
-    row = best
+    row = cats.get(deepest.parent_id)
     while row is not None and row.id not in seen:
         seen.add(row.id)
         stand_in = _resolve(cats, row) or row
@@ -623,15 +722,15 @@ def category_for_path(session: Session, curated_rel_path: str) -> int | None:
 
 
 def report(session: Session, config: Config) -> dict:
-    """Counts for `haversack seed report` and the Seed screen."""
+    """Counts for `haversack seed report` and the Seed screen; `by_set` is keyed by top-level category."""
     cats = {r.id: r for r in session.scalars(select(SeedProposal).where(SeedProposal.kind == "category"))}
 
     def set_of(row: SeedProposal) -> str:
+        """The name of the top-level category above `row`."""
         top = row
         for a in _ancestors(session, row):
             top = a
-        folders = (top.data or {}).get("folders") or []
-        return folders[0].split("/", 1)[0] if folders else top.name
+        return top.name
 
     by_set: dict[str, dict[str, int]] = {}
     for row in cats.values():
@@ -670,6 +769,7 @@ def report(session: Session, config: Config) -> dict:
             if any(names_creator(seg) for p in nas for seg in p.split("/")[:-1]):
                 files["nas_copy_under_creator"] += 1
     files["by_set"] = dict(sorted(files["by_set"].items()))
+    folder_parents = session.scalars(select(SeedProposal.parent_id).where(SeedProposal.kind == "folder")).all()
     return {
         "categories": {
             "confirmed": sum(r.status == "confirmed" for r in cats.values()),
@@ -683,4 +783,6 @@ def report(session: Session, config: Config) -> dict:
             "items": creator_items,
         },
         "curated_files": files,
+        "folders": {"mapped": sum(p is not None for p in folder_parents),
+                    "unsorted": sum(p is None for p in folder_parents)},
     }

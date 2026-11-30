@@ -39,6 +39,12 @@ NAS = {
     "Unsorted/Knight/knight.stl": KNIGHT,
     "Creator A - 2021-03 - March/Archer/archer.stl": ARCHER,
 }
+CR = "miniatures/creatures"
+AB = f"{CR}/aberrations"
+NOTHIC = f"{AB}/nothic"
+GAUTH = f"{AB}/gauth"
+BEHIR_K = f"{CR}/monstrosities/behir"
+HEROES = "miniatures/characters/heroes"
 CURATED_SCOPE = InboxScope("cur", "Curated", purchased=True)
 OTHER_SCOPE = InboxScope("cur", "Downloads")
 
@@ -145,13 +151,15 @@ def test_curated_candidate_gets_category_and_purchased(make_env):
     env.group()
     ids = env.ids()
     pending = env.pending("Nothic")
-    assert pending["category"].value == [env.cat_id("monsters/aberrations/nothic")]
+    assert pending["category"].value == [env.cat_id(NOTHIC)]
     assert env.session.get(Category, pending["category"].value[0]).name == "Nothic"
     assert pending["category"].rule_id == ids["category_curated"]
     assert pending["category"].confidence == 0.8
     assert (pending["purchased"].value, pending["purchased"].rule_id) == (True, ids["purchased_curated"])
-    assert env.category_of("Behir") == [env.cat_id("monsters/behir")]
-    assert env.category_of("Knight") == [env.cat_id("minis")]  # a set with no children: its folders map to it
+    assert env.category_of("Behir") == [env.cat_id(BEHIR_K)]
+    assert env.category_of("Knight") == [env.cat_id(HEROES)]  # mapped by the keyword "knight"
+    assert env.category_of("Rogue") == [env.cat_id(HEROES)]  # under an unmatched folder: tried on its own
+    assert env.category_of("Archer") is None  # an Unsorted folder
     thing = env.pending("Thing")  # not under the curated prefix, in an unflagged scope
     assert "category" not in thing and "purchased" not in thing
     env.resuggest(config=None)  # without a config: no curated or purchased-scope suggestions
@@ -164,18 +172,18 @@ def test_unconfirmed_proposals_never_suggest(make_env):
     env.group()
     for name in ("Behir", "Nothic", "Gauth", "Knight"):
         assert env.category_of(name) is None
-    env.confirm("monsters", "monsters/aberrations", "monsters/aberrations/gauth")
+    env.confirm(CR, AB, GAUTH)
     env.resuggest()
     assert env.category_of("Gauth") is None  # confirmed but not yet applied: no Category id to suggest
     env.apply()
     env.resuggest()
-    assert env.category_of("Gauth") == [env.cat_id("monsters/aberrations/gauth")]
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]  # creature proposed: its group
-    assert env.category_of("Behir") == [env.cat_id("monsters")]  # creature proposed: its set
+    assert env.category_of("Gauth") == [env.cat_id(GAUTH)]
+    assert env.category_of("Nothic") == [env.cat_id(AB)]  # creature proposed: its family
+    assert env.category_of("Behir") == [env.cat_id(CR)]  # creature and family proposed: Creatures
     assert env.category_of("Knight") is None  # nothing confirmed above it
-    env.confirm("monsters/aberrations/nothic")  # confirmed after the last apply: still no Category of its own
+    env.confirm(NOTHIC)  # confirmed after the last apply: still no Category of its own
     env.resuggest()
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    assert env.category_of("Nothic") == [env.cat_id(AB)]
     suggested = {v for s in env.session.scalars(select(Suggestion).where(
         Suggestion.field == "category", Suggestion.status == "pending")) for v in s.value}
     confirmed = {r.applied_id for r in env.session.scalars(
@@ -187,30 +195,29 @@ def test_dropped_creature_falls_back_to_group(make_env):
     env = make_env()
     env.confirm_all()
     env.apply()
-    nothic_cat = env.cat_id("monsters/aberrations/nothic")
-    store.edit(env.session, env.row("monsters/aberrations/nothic").id, status="dropped")
+    nothic_cat = env.cat_id(NOTHIC)
+    store.edit(env.session, env.row(NOTHIC).id, status="dropped")
     env.session.commit()
     env.group()  # dropped but not yet re-applied: its Category row still exists, and is never suggested
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    assert env.category_of("Nothic") == [env.cat_id(AB)]
     env.apply()
     env.resuggest()
     assert env.session.get(Category, nothic_cat) is None
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
-    store.edit(env.session, env.row("monsters/aberrations").id, status="dropped")
+    assert env.category_of("Nothic") == [env.cat_id(AB)]
+    store.edit(env.session, env.row(AB).id, status="dropped")
     env.session.commit()
     env.resuggest()
-    assert env.category_of("Nothic") == [env.cat_id("monsters")]  # the nearest confirmed ancestor
+    assert env.category_of("Nothic") == [env.cat_id(CR)]  # the nearest confirmed ancestor
 
 
 def test_merged_duplicate_maps_to_target(make_env):
     env = make_env()
     env.confirm_all()
-    store.edit(env.session, env.row("monsters/aberrations/gauth").id,
-               merged_into_id=env.row("monsters/aberrations/nothic").id)
+    store.edit(env.session, env.row(GAUTH).id, merged_into_id=env.row(NOTHIC).id)
     env.session.commit()
     env.apply()
     env.group()
-    assert env.category_of("Gauth") == [env.cat_id("monsters/aberrations/nothic")]
+    assert env.category_of("Gauth") == [env.cat_id(NOTHIC)]
 
 
 def test_creator_from_nas_copies_majority(make_env):
@@ -252,12 +259,12 @@ def test_undo_skips_links_to_categories_deleted_since(make_env):
     env.apply()
     env.group()
     model = env.model("Nothic")
-    x, y = env.cat_id("monsters/aberrations/nothic"), env.cat_id("monsters/aberrations")
+    x, y = env.cat_id(NOTHIC), env.cat_id(AB)
     actions.set_field(env.session, [model.id], "category", [x], config=env.cfg)
     env.session.commit()
     actions.set_field(env.session, [model.id], "category", [y], config=env.cfg)
     env.session.commit()
-    store.edit(env.session, env.row("monsters/aberrations/nothic").id, status="dropped")
+    store.edit(env.session, env.row(NOTHIC).id, status="dropped")
     env.session.commit()
     env.apply()  # X is no longer used by any model: its Category goes
     assert env.session.get(Category, x) is None
