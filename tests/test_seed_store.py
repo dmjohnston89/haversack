@@ -110,6 +110,7 @@ def test_scan_creates_proposals(env):
     assert env.row("category", "minis").data["files"] == 1  # only the mesh
     a = env.row("creator", "creator a")
     assert (a.name, a.status, a.data["folders"], a.data["source"]) == ("Creator A", "proposed", 2, "pattern")
+    assert a.data["files"] >= 2
     assert env.count(Category) == 0 and env.count(Creator) == 0  # nothing written before apply
 
 

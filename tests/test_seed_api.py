@@ -61,6 +61,7 @@ def test_seed_api_scan_edit_apply(client, env):
     a = next(p for p in creators if p["key"] == "creator a")
     assert a["spellings"] == ["Creator A"] and a["source"] == "pattern" and len(a["examples"]) == 2
     assert (a["folders"], a["folder_count"]) == ([], 2)
+    assert a["files"] >= 2
     assert client.get("/api/seed/proposals", params={"kind": "other"}).status_code == 422
 
     monsters = cats["monsters"]["id"]
