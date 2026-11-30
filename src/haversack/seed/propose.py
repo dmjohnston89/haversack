@@ -76,9 +76,24 @@ def node_key(path: str) -> str:
     return "/".join(make_key(seg) for seg in path.split("/"))
 
 
+_VARIANT_NOISE = re.compile(
+    r"(?i)^(?:\d+|[a-z]|lv|lvl|level|l\d+|lvl?\d+|level\d+|stls?|obj|3mf|pre|presupported|supported|unsupported"
+    r"|tiny|small|medium|large|huge|gargantuan)$")
+
+
+def base_words(display: str, key: str = "") -> list[str]:
+    """A model folder's name with variant noise removed: numbers, single letters, level tags ("LvL2"),
+    format words ("stls", "obj"), support and size words. Empty when the name is only noise ("A", "obj")."""
+    words = (w.strip("()[]{}.,") for w in clean_creature_name(display, key).split())
+    return [w for w in words if w and not _VARIANT_NOISE.match(w)]
+
+
 def creature_name(display: str, key: str = "") -> str:
-    """`clean_creature_name`, then a single trailing letter or number token dropped from a longer name
-    ("Skeleton A" -> "Skeleton"), so numbered variants merge."""
+    """The folder's base words ("Air_Elemental_LvL2_Stls" -> "Air Elemental"), so variants merge; when the
+    name is only noise, `clean_creature_name` with a single trailing letter or number token dropped."""
+    base = base_words(display, key)
+    if base:
+        return " ".join(base)
     name = clean_creature_name(display, key)
     words = name.split()
     if len(words) > 1 and _TRAIL_TOKEN.match(words[-1]):
@@ -159,6 +174,16 @@ def map_curated(
         else:
             row(folder, node_key(inherited) if inherited else None, None)
 
+    def variants_of_one(named: list[str]) -> bool:
+        """Child folders that are versions of one model: every base name is empty ("A", "obj") or they
+        all start with the same word ("Tentacle Rock", "Tentacle Rock Angry")."""
+        bases = []
+        for c in named:
+            seg = analyzer.seg(name(c), None, "")
+            bases.append(base_words(seg.display, seg.key))
+        firsts = {b[0].lower() for b in bases if b}
+        return len(firsts) <= 1
+
     def creature_or_container(folder: str, family: str) -> None:
         m = taxonomy.classify(name(folder))
         path, phrase = m if m else (None, None)
@@ -169,7 +194,8 @@ def map_curated(
                 for child in named:
                     creature_or_container(child, path)
             return
-        if len(named) >= 2 and folder not in direct and depth(folder) < _MAX_DEPTH:
+        if (len(named) >= 2 and folder not in direct and depth(folder) < _MAX_DEPTH
+                and not variants_of_one(named)):
             fam = path if path and is_family(path) and names_node(name(folder), path) else None
             if fam:
                 row(folder, node_key(fam), phrase)

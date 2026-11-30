@@ -136,6 +136,22 @@ describe('Seed page', () => {
   beforeEach(mockApi)
   afterEach(() => vi.unstubAllGlobals())
 
+  it('shows where a nested category sits and collapses a branch', async () => {
+    wrap()
+    const nothic = await screen.findByTestId('cat-Nothic')
+    expect(within(nothic).getByText('in Monsters › Aberrations')).toBeInTheDocument()
+    expect(within(screen.getByTestId('cat-Monsters')).getByText('2 inside')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse Monsters' }))
+    expect(screen.queryByTestId('cat-Aberrations')).toBeNull()
+    expect(screen.queryByTestId('cat-Nothic')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Expand Monsters' }))
+    expect(screen.getByTestId('cat-Nothic')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse all' }))
+    expect(screen.queryByTestId('cat-Behir')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Expand all' }))
+    expect(screen.getByTestId('cat-Nothic')).toBeInTheDocument()
+  })
+
   it('renders the category tree indented by depth and the creator rows', async () => {
     wrap()
     const depth = async (name: string) => (await screen.findByTestId(`cat-${name}`)).getAttribute('data-depth')
