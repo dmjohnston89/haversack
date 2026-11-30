@@ -417,3 +417,20 @@
   background: var(--surface);
   color: var(--text);
 }
+
+.mergeList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  margin-top: 0.5rem;
+}
+
+.mergeOption {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 0.5rem !important;
+  color: var(--text) !important;
+  font-size: 0.9rem !important;
+}

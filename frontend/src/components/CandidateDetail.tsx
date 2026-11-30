@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import {
   api,
@@ -87,6 +87,7 @@ function Detail({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
   const addFiles = byField.get('add_files')
   const isCandidate = d.status === 'candidate'
   const fileCount = d.variants.reduce((n, v) => n + v.files.length, 0)
+  const [mergeOpen, setMergeOpen] = useState(false)
 
   return (
     <div className={styles.detail}>
@@ -118,8 +119,12 @@ function Detail({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
               >
                 Ignore candidate
               </button>
+              <button type="button" disabled={busy} onClick={() => setMergeOpen(true)}>
+                Merge into accepted…
+              </button>
             </div>
           )}
+          {mergeOpen && <MergeIntoAccepted d={d} run={run} busy={busy} onClose={() => setMergeOpen(false)} />}
         </div>
       </div>
 
@@ -609,5 +614,73 @@ function FileTree({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean })
         </div>
       )}
     </section>
+  )
+}
+
+/** Merge this candidate into an already accepted model, found by name search (the list view
+ * shows one status at a time, so the two can't be selected together there). */
+function MergeIntoAccepted({ d, run, busy, onClose }: { d: InboxDetail; run: Run; busy: boolean; onClose: () => void }) {
+  const [text, setText] = useState('')
+  const [into, setInto] = useState<{ id: number; name: string } | null>(null)
+  const q = useDebounced(text.trim())
+  const found = useQuery({
+    queryKey: ['inbox', 'merge-targets', q],
+    placeholderData: keepPreviousData,
+    queryFn: () =>
+      unwrap(
+        api.GET('/api/inbox', {
+          params: { query: { status: 'accepted', q: q || undefined, sort: 'name', page: 1, page_size: 20 } },
+        }),
+      ),
+  })
+  const rows = found.data?.items ?? []
+  return (
+    <Dialog
+      title={`Merge ${d.name} into an accepted model`}
+      confirmLabel="Merge"
+      busy={busy}
+      confirmDisabled={!into}
+      onCancel={onClose}
+      onConfirm={async () => {
+        if (!into) return
+        const ok = await run(
+          () => postInboxAction({ action: 'merge', ids: [d.id], into_id: into.id }),
+          `Merged ${d.name} into ${into.name}.`,
+        )
+        if (ok) onClose()
+      }}
+    >
+      <p>Its files move into the model you pick, and this candidate is marked ignored with a note. Undo last reverses it.</p>
+      <input
+        type="search"
+        aria-label="Search accepted models"
+        placeholder="Search accepted models by name"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className={styles.mergeList} role="radiogroup" aria-label="Merge into">
+        {rows.map((r) => (
+          <label key={r.id} className={styles.mergeOption}>
+            <input
+              type="radio"
+              name="merge-into-accepted"
+              checked={into?.id === r.id}
+              onChange={() => setInto({ id: r.id, name: r.name })}
+            />
+            <span>
+              <strong>{r.name}</strong>
+              <span className="muted">
+                {' '}
+                · {plural(r.files, 'file')} · {r.prefix}
+              </span>
+            </span>
+          </label>
+        ))}
+        {found.data && rows.length === 0 && <p className="muted">No accepted models match.</p>}
+        {found.data && found.data.total > rows.length && (
+          <p className="muted">Showing {rows.length} of {found.data.total}; type more of the name to narrow it.</p>
+        )}
+      </div>
+    </Dialog>
   )
 }
