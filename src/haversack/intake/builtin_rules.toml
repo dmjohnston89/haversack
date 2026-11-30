@@ -654,6 +654,11 @@ op = 'thumbnail_image'
 
 [[rule]]
 kind = "normalize"
+name = "thumbnail-3mf"
+op = 'thumbnail_3mf'
+
+[[rule]]
+kind = "normalize"
 name = "add-files-accepted"
 op = 'add_files'
 

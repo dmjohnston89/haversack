@@ -26,6 +26,7 @@ CREATOR_ALIAS, CREATOR_PATTERN = 0.9, 0.6
 RELEASE_CONF = 0.7
 RESIN, FDM, EITHER = 0.8, 0.7, 0.5
 THUMBNAIL = 0.6
+THUMBNAIL_3MF = 0.5  # the slicer's own preview inside a 3MF, used only when no image is found
 NO_CREATOR_FACTOR = 0.9
 
 PROJECT_EXTS = frozenset(KIND_EXTENSIONS["slicer_project"])  # Lychee / Chitubox projects are resin-only
@@ -208,6 +209,7 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     fdm: Draft | None = None  # used only when nothing says resin
     fdm_rank = 99
     fdm_words = [e for e in rules.normalize if e.value == "print_type_fdm" and e.regex is not None]
+    project_3mf: Location | None = None  # first 3MF file, for its embedded preview
     for vf, variant, loc in rows:
         # Skip the scope prefix folders exactly as grouping did (the key's root part is "<root>/<prefix>").
         root_name = root_names.get(loc.root_id, "")
@@ -237,6 +239,8 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
             inner = loc.member_path if container is not None else loc.rel_path
             folders[(loc.root_id, container, os.path.dirname(inner or ""), False)] = None
         fmt = (vf.format or loc.ext or "").lower()
+        if fmt == "3mf" and project_3mf is None and loc.file_id is not None:
+            project_3mf = loc
         if fmt in PROJECT_EXTS and resin_rank > 0:
             resin_rank, resin = 0, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
                                          "Print type resin: Lychee/Chitubox project files present")
@@ -299,6 +303,9 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     if best is not None:
         drafts.append(Draft("thumbnail", best[1].id, THUMBNAIL, ids.get("thumbnail_image"),
                             f'Thumbnail from image "{_display_path(best[0])}"'))
+    elif project_3mf is not None:
+        drafts.append(Draft("thumbnail", project_3mf.file_id, THUMBNAIL_3MF, ids.get("thumbnail_3mf"),
+                            f'Thumbnail from the preview inside 3MF "{_display_path(project_3mf)}"'))
     return [d for d in drafts if d.rule_id is not None]  # every suggestion carries a rule id
 
 
