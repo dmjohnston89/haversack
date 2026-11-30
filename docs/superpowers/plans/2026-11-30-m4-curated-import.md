@@ -252,6 +252,7 @@
 
 **Files:**
 - Modify:
+  - `src/haversack/seed/store.py` (add `category_for_path`);
   - `src/haversack/intake/suggest.py` (`SUGGESTED_FIELDS` gains `"category"`; `compute`);
   - `src/haversack/intake/actions.py` (`SETTABLE_FIELDS` gains `"category"`; `_apply`, `_current` value; accept order; snapshot `_TABLES`/`_ALL_TABLES` gain `model_category`);
   - `src/haversack/intake/stats.py` (no change needed if the fix key is `c.field`; verify);
