@@ -7,7 +7,8 @@ from sqlalchemy import select
 from haversack.archives.unpack import unpack_pending
 from haversack.config import Config, CuratedConfig, InboxScope, RootConfig
 from haversack.db.engine import init_db, session_factory
-from haversack.db.models import Category, Creator, Model, SeedProposal, Suggestion
+from haversack.db.models import Category, Creator, Model, ModelCategory, SeedProposal, Suggestion
+from haversack.intake import actions
 from haversack.intake.group import group_scope
 from haversack.intake.rules import active_rules
 from haversack.intake.suggest import source_ids, suggest_for
@@ -19,6 +20,7 @@ BODY = b"behir-body-mesh" * 40
 HEAD = b"behir-head-mesh" * 40
 ROGUE = b"rogue-mesh-bytes" * 40
 KNIGHT = b"knight-mesh-bytes" * 40
+ARCHER = b"archer-mesh-bytes" * 40
 
 CURATED = {
     "Curated/Monsters/Behir/Behir_Body.stl": BODY,
@@ -27,6 +29,7 @@ CURATED = {
     "Curated/Monsters/Aberrations/Gauth/gauth.stl": 120,
     "Curated/Minis/Knight/knight.stl": KNIGHT,
     "Curated/Minis/Creator B/Rogue/rogue.stl": ROGUE,
+    "Curated/Minis/Unknown Sculptor Patreon/Archer/archer.stl": ARCHER,  # a pattern name, no confirmed creator
     "Downloads/Thing/thing.stl": 130,  # in an inbox scope, but not curated
 }
 NAS = {
@@ -34,6 +37,7 @@ NAS = {
     "Creator A - 2021-03 - March/Behir/Behir_Head.stl": HEAD,
     "Creator A - 2021-03 - March/Rogue/rogue.stl": ROGUE,
     "Unsorted/Knight/knight.stl": KNIGHT,
+    "Creator A - 2021-03 - March/Archer/archer.stl": ARCHER,
 }
 CURATED_SCOPE = InboxScope("cur", "Curated", purchased=True)
 OTHER_SCOPE = InboxScope("cur", "Downloads")
@@ -220,6 +224,8 @@ def test_creator_from_nas_copies_majority(make_env):
     rogue = env.pending("Rogue")["creator"]  # an alias on the model's own path wins over its NAS copy
     assert rogue.value == "Creator B" and rogue.rule_id != ids["creator_hash_match"]
     assert "creator" not in env.pending("Knight")  # its NAS copy names no creator
+    archer = env.pending("Archer")["creator"]  # a pattern name on its own path yields to the NAS copies' creator
+    assert (archer.value, archer.rule_id) == ("Creator A", ids["creator_hash_match"])
 
     tie = make_env(nas={
         "Creator A - 2021-03 - March/Behir/Behir_Body.stl": BODY,
@@ -238,3 +244,24 @@ def test_purchased_only_for_flagged_scope(make_env):
     unflagged = make_env(purchased=False)
     unflagged.group()
     assert "purchased" not in unflagged.pending("Knight")
+
+
+def test_undo_skips_links_to_categories_deleted_since(make_env):
+    env = make_env()
+    env.confirm_all()
+    env.apply()
+    env.group()
+    model = env.model("Nothic")
+    x, y = env.cat_id("monsters/aberrations/nothic"), env.cat_id("monsters/aberrations")
+    actions.set_field(env.session, [model.id], "category", [x], config=env.cfg)
+    env.session.commit()
+    actions.set_field(env.session, [model.id], "category", [y], config=env.cfg)
+    env.session.commit()
+    store.edit(env.session, env.row("monsters/aberrations/nothic").id, status="dropped")
+    env.session.commit()
+    env.apply()  # X is no longer used by any model: its Category goes
+    assert env.session.get(Category, x) is None
+    actions.undo_last(env.session)
+    env.session.commit()
+    links = env.session.scalars(select(ModelCategory.category_id).where(ModelCategory.model_id == model.id)).all()
+    assert links == []

@@ -164,8 +164,10 @@ def _restore(session: Session, snap: dict) -> None:
         table = _TABLES["model_category"]
         for chunk in _chunks(scope):
             session.execute(delete(table).where(table.c.model_id.in_(chunk)))
+        alive = set(session.scalars(select(Category.id)))  # a seed re-apply may have deleted some since
         for row in rows["model_category"]:
-            session.execute(insert(table).values(**_decode(table, row)))
+            if row["category_id"] in alive:
+                session.execute(insert(table).values(**_decode(table, row)))
     _delete_ids(session, Model.__table__, set(created.get("model", [])) - set(snap["models"]))
     _delete_ids(session, CreatorAlias.__table__, created.get("creator_alias", []))
     rule_ids = created.get("rule", [])
@@ -452,11 +454,14 @@ def accept(session: Session, ids) -> int:
                 continue
             before = _field_value(session, model, s.field)
             value = s.value
-            if s.field == "category":  # a category withdrawn since it was suggested is skipped
+            if s.field == "category":  # categories withdrawn since the suggestion are left out
                 value = [i for i in value or [] if isinstance(i, int) and session.get(Category, i) is not None]
+                if not value:  # all withdrawn: nothing to accept, the model's links stay as they are
+                    s.status = "superseded"
+                    continue
             _apply(b, model, s.field, value)
             s.status = "accepted"
-            b.correct(model.id, field=s.field, before=before, after=s.value, suggestion_id=s.id, rule_id=s.rule_id)
+            b.correct(model.id, field=s.field, before=before, after=value, suggestion_id=s.id, rule_id=s.rule_id)
         model.status = "accepted"
         b.correct(model.id, before={"status": "candidate"}, after={"status": "accepted"})
     return b.finish()

@@ -375,12 +375,14 @@ def compute(session: Session, model: Model, rules: RuleSet, config: Config | Non
         print_files.append((fmt, variant.support, " / ".join([*(s.raw for s in segs), filename])))
     if name is not None:
         drafts.append(name)
-    if facts.creator is not None:
-        drafts.append(facts.creator)
-    else:  # no creator in the model's own path: try its library copies
+    creator = facts.creator
+    if creator is None or creator.rule_id not in facts.aliases:
+        # No alias match on the model's own path: its library copies' creator beats a mere pattern name.
         hashed = _hash_creator(session, analyzer, facts, [loc for _, _, loc in rows], ids)
         if hashed is not None:
-            drafts.append(hashed)
+            creator = hashed
+    if creator is not None:
+        drafts.append(creator)
     scope_purchased = config is not None and ids.get("purchased_curated") is not None and any(
         s.purchased and scope_root_part(s.root, s.prefix) == root_part for s in config.all_inbox_scopes())
     if scope_purchased:
@@ -391,12 +393,12 @@ def compute(session: Session, model: Model, rules: RuleSet, config: Config | Non
         value = facts.release.value
         # A release is only ever suggested under a creator; match the release of that creator only.
         purchased = None
-        if facts.creator is not None:
+        if creator is not None:
             purchased = session.scalars(
                 select(Release)
                 .join(Creator, Creator.id == Release.creator_id)
                 .where(
-                    func.lower(Creator.name) == str(facts.creator.value).lower(),
+                    func.lower(Creator.name) == str(creator.value).lower(),
                     func.lower(Release.title) == value["title"].lower(),
                     Release.purchased.is_(True),
                     (Release.date_hint.is_(None)) | (Release.date_hint == value["date"]),

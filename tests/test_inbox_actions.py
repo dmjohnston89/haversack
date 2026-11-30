@@ -880,3 +880,24 @@ def test_set_category_and_undo(env):
     _commit(env, actions.undo_last(env.session))
     assert env.session.get(Model, ogre.id).status == "candidate"
     assert _categories(env, ogre) == [monsters.id]
+
+
+def test_accept_skips_category_suggestion_all_withdrawn(env):
+    env.add({"Behir/Behir_Body.stl": 100}).index().group()
+    model = _model(env, "Behir")
+    kept, gone = Category(name="Monsters"), Category(name="Gone")
+    env.session.add_all([kept, gone])
+    env.session.flush()
+    env.session.add(ModelCategory(model_id=model.id, category_id=kept.id))
+    rule_id = env.session.scalars(select(Rule.id).where(Rule.kind == "normalize")).first()
+    s = Suggestion(model_id=model.id, field="category", value=[gone.id], confidence=0.8, rule_id=rule_id,
+                   explanation="Category from the curated folder tree", status="pending")
+    env.session.add(s)
+    env.session.flush()
+    env.session.delete(gone)
+    env.session.commit()
+    batch = _commit(env, actions.accept(env.session, [model.id]))
+    assert _categories(env, model) == [kept.id]
+    assert env.session.get(Suggestion, s.id).status == "superseded"
+    fields = {c.field for c in env.session.scalars(select(Correction).where(Correction.batch_id == batch))}
+    assert "category" not in fields
