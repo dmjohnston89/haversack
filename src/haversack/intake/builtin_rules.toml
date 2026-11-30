@@ -659,6 +659,16 @@ op = 'thumbnail_3mf'
 
 [[rule]]
 kind = "normalize"
+name = "support-twin"
+op = 'support_twin'
+
+[[rule]]
+kind = "normalize"
+name = "support-twin-mirror"
+op = 'support_twin_mirror'
+
+[[rule]]
+kind = "normalize"
 name = "add-files-accepted"
 op = 'add_files'
 
