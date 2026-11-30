@@ -12,7 +12,7 @@ from haversack.api.app import create_app
 from haversack.api.inbox import router as inbox_router
 from haversack.archives.paths import member_cache_path
 from haversack.cli import app as cli_app
-from haversack.db.models import File, Job, Location
+from haversack.db.models import Category, File, Job, Location
 from test_auth import build, hdr
 from test_intake_group import Env, _zip_bytes
 
@@ -207,7 +207,7 @@ def test_viewer_403_on_every_inbox_route(tmp_path):
                 assert c.request(method, path, headers=viewer).status_code == 403, path
                 checked += 1
         assert c.get("/api/inbox", headers=hdr()).status_code == 200  # the owner gets in
-    assert checked == 11
+    assert checked == 12
 
 
 def test_cross_site_inbox_post_blocked(client):
@@ -391,3 +391,35 @@ def test_detail_explains_twin_support(tmp_path):
     finally:
         e.session.close()
         e.engine.dispose()
+
+
+def test_categories_endpoint_and_detail(env, client):
+    monsters = Category(name="Monsters", source="seed")
+    env.session.add(monsters)
+    env.session.flush()
+    aberrations = Category(name="Aberrations", parent_id=monsters.id, source="seed")
+    env.session.add(aberrations)
+    env.session.flush()
+    nothic = Category(name="Nothic", parent_id=aberrations.id, source="seed")
+    minis = Category(name="Minis")
+    env.session.add_all([nothic, minis])
+    env.session.commit()
+    cats = client.get("/api/inbox/categories").json()
+    assert [(c["name"], c["path"]) for c in cats] == [
+        ("Minis", "Minis"), ("Monsters", "Monsters"), ("Aberrations", "Monsters › Aberrations"),
+        ("Nothic", "Monsters › Aberrations › Nothic")]
+    assert cats[3]["id"] == nothic.id
+
+    behir = _by_name(client)["Behir"]
+    assert behir["categories"] == []
+    r = client.post("/api/inbox/actions", json={"action": "set_field", "ids": [behir["id"]], "field": "category",
+                                                "value": [nothic.id, minis.id]})
+    assert r.status_code == 200, r.text
+    detail = client.get(f"/api/inbox/{behir['id']}").json()
+    assert detail["categories"] == [
+        {"id": minis.id, "name": "Minis", "path": "Minis"},
+        {"id": nothic.id, "name": "Nothic", "path": "Monsters › Aberrations › Nothic"}]
+    assert _by_name(client)["Behir"]["categories"] == ["Minis", "Monsters › Aberrations › Nothic"]
+    r = client.post("/api/inbox/actions", json={"action": "set_field", "ids": [behir["id"]], "field": "category",
+                                                "value": [999999]})
+    assert r.status_code == 422

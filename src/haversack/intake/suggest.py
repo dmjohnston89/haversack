@@ -7,19 +7,22 @@ after rules change. Accepted and ignored models are never touched; pinned fields
 import json
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from haversack.config import Config
 from haversack.db.models import (
-    Creator, File, Location, Model, Release, Rule, SourceRoot, Suggestion, Variant, VariantFile,
+    Category, Creator, File, Location, Model, Release, Rule, SourceRoot, Suggestion, Variant, VariantFile,
 )
-from haversack.intake.analyze import Analyzer, Seg, humanize, scope_skip, split_scope_key
+from haversack.intake.analyze import Analyzer, Seg, humanize, scope_root_part, scope_skip, split_scope_key
 from haversack.intake.normalize import make_key, normalize_segment
 from haversack.intake.rules import Entry, RuleSet
 from haversack.intake.tokens import model_stem
 from haversack.kinds import KIND_EXTENSIONS
+from haversack.seed.store import category_for_path, creator_matcher
 
 NAME_SEGMENT, NAME_STEM = 0.8, 0.5
 CREATOR_ALIAS, CREATOR_PATTERN = 0.9, 0.6
@@ -28,13 +31,15 @@ RESIN, FDM, EITHER = 0.8, 0.7, 0.5
 THUMBNAIL = 0.6
 THUMBNAIL_3MF = 0.5  # the slicer's own preview inside a 3MF, used only when no image is found
 NO_CREATOR_FACTOR = 0.9
+CATEGORY_CURATED, PURCHASED_CURATED, CREATOR_HASH = 0.8, 0.8, 0.7
 
 PROJECT_EXTS = frozenset(KIND_EXTENSIONS["slicer_project"])  # Lychee / Chitubox projects are resin-only
 RESIN_SLICED_EXTS = frozenset(KIND_EXTENSIONS["sliced"] - {"gcode"})
 FDM_EXTS = {"gcode": "FDM sliced files present", "3mf": "3MF project files present"}  # rank 0, 1
-SUGGESTED_FIELDS = ("name", "creator", "release", "print_type", "purchased", "thumbnail")
+SUGGESTED_FIELDS = ("name", "creator", "release", "print_type", "purchased", "thumbnail", "category")
 _WORD = re.compile(r"[^\W_]+")
 _TRIM = " _-."
+_IN_CHUNK = 900
 
 
 @dataclass(frozen=True)
@@ -229,8 +234,86 @@ def infer_print_type(
                                  "Print type either: no resin-only files present")
 
 
-def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
-    """The suggestions the model's files support right now (not yet written)."""
+def _model_folder(session: Session, loc: Location, seg: Seg | None) -> str:
+    """The path (from the root) of the folder holding a model's file: its model folder `seg` when one was
+    found, else the file's own folder. Inside an archive it is the archive's path plus the inner folder."""
+    if seg is None:
+        return os.path.dirname(_display_path(loc))
+    if seg.archive_id is None:
+        return seg.folder
+    archive = session.get(Location, seg.archive_id)
+    base = _display_path(archive) if archive is not None else ""
+    return f"{base}/{seg.folder}" if seg.folder else base
+
+
+def _curated_category(session: Session, config: Config, folders: list[tuple[int, str]], ids) -> Draft | None:
+    """The category of the confirmed tree that the model folder (relative to the curated prefix) falls in."""
+    cur = config.curated
+    rule_id = ids.get("category_curated")
+    if cur is None or rule_id is None:
+        return None
+    root_id = session.scalar(select(SourceRoot.id).where(SourceRoot.name == cur.root))
+    prefix = cur.prefix.strip("/")
+    found: dict[str, int | None] = {}
+    votes: Counter[int] = Counter()
+    for loc_root, folder in folders:
+        if loc_root != root_id or (prefix and not folder.startswith(prefix + "/")):
+            continue
+        rel = folder[len(prefix) + 1:] if prefix else folder
+        if rel not in found:
+            found[rel] = category_for_path(session, rel)
+        if found[rel] is not None:
+            votes[found[rel]] += 1
+    if not votes:
+        return None
+    cat_id = votes.most_common(1)[0][0]  # ties: the first file's
+    cat = session.get(Category, cat_id)
+    return Draft("category", [cat_id], CATEGORY_CURATED, rule_id,
+                 f'Category "{cat.name if cat else cat_id}" from the curated folder tree')
+
+
+def _hash_creator(session: Session, analyzer: Analyzer, facts: _Facts, locs: list[Location], ids) -> Draft | None:
+    """The creator that the library (NAS) copies of the model's mesh files sit under: one creator must hold
+    a strict majority of the files that have a copy under any creator."""
+    rule_id = ids.get("creator_hash_match")
+    own = {loc.id for loc in locs}
+    file_ids = list(dict.fromkeys(loc.file_id for loc in locs if loc.kind == "mesh" and loc.file_id is not None))
+    if rule_id is None or not file_ids:
+        return None
+    copies = sorted((c for i in range(0, len(file_ids), _IN_CHUNK) for c in session.scalars(
+        select(Location)
+        .join(SourceRoot, SourceRoot.id == Location.root_id)
+        .where(SourceRoot.kind == "library", Location.file_id.in_(file_ids[i:i + _IN_CHUNK]),
+               Location.missing.is_(False), Location.is_leftover.is_(False))
+    ) if c.id not in own), key=lambda c: c.id)
+    if not copies:
+        return None
+    match = creator_matcher(session, facts.rules)
+    per_file: dict[int, dict[str, str]] = {}  # file -> creator -> first folder naming it
+    for copy in copies:
+        for seg in analyzer.chain(copy)[0]:
+            name = None
+            if seg.cls.kind == "creator" and seg.cls.fired and seg.cls.fired[0] in facts.aliases:
+                name = facts.aliases[seg.cls.fired[0]].creator
+            if name is None:
+                name = match(seg.raw)
+            if name is not None:
+                per_file.setdefault(copy.file_id, {}).setdefault(name, seg.raw)
+                break  # the outermost creator folder of this copy
+    n = len(per_file)
+    ranked = Counter(name for names in per_file.values() for name in names).most_common(2)
+    if not ranked or ranked[0][1] * 2 <= n or (len(ranked) > 1 and ranked[1][1] == ranked[0][1]):
+        return None
+    name, k = ranked[0]
+    folder = next(per_file[f][name] for f in file_ids if name in per_file.get(f, {}))
+    return Draft("creator", name, CREATOR_HASH, rule_id,
+                 f'Creator from NAS copies under "{folder}" ({k} of {n} files)')
+
+
+def compute(session: Session, model: Model, rules: RuleSet, config: Config | None = None) -> list[Draft]:
+    """The suggestions the model's files support right now (not yet written).
+
+    Only with a `config` do curated models get a category and purchased-scope models get purchased."""
     root_part, _, name_key = split_scope_key(model.scope_key or "")
     rows = session.execute(
         select(VariantFile, Variant, Location)
@@ -252,6 +335,7 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     presupported_rule: int | None = None  # the first presupported file's support rule
     seen_presupported = False
     project_3mf: Location | None = None  # first 3MF file, for its embedded preview
+    model_folders: list[tuple[int, str]] = []  # (root id, model folder path) per file
     for vf, variant, loc in rows:
         # Skip the scope prefix folders exactly as grouping did (the key's root part is "<root>/<prefix>").
         root_name = root_names.get(loc.root_id, "")
@@ -272,11 +356,13 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
                              ids.get("name_segment"), f'Name from {where} "{segs[deepest].norm.display}"')
             facts.scan(segs[:idx])
             folders[(loc.root_id, seg.archive_id, seg.folder, True)] = None
+            model_folders.append((loc.root_id, _model_folder(session, loc, seg)))
         else:
             if name is None:
                 name = Draft("name", humanize(name_key), NAME_STEM, ids.get("name_stem"),
                              f'Name from file name "{filename}"')
             facts.scan(segs)
+            model_folders.append((loc.root_id, _model_folder(session, loc, None)))
             container = loc.archive_location_id
             inner = loc.member_path if container is not None else loc.rel_path
             folders[(loc.root_id, container, os.path.dirname(inner or ""), False)] = None
@@ -289,26 +375,37 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
         print_files.append((fmt, variant.support, " / ".join([*(s.raw for s in segs), filename])))
     if name is not None:
         drafts.append(name)
-    if facts.creator is not None:
-        drafts.append(facts.creator)
+    creator = facts.creator
+    if creator is None or creator.rule_id not in facts.aliases:
+        # No alias match on the model's own path: its library copies' creator beats a mere pattern name.
+        hashed = _hash_creator(session, analyzer, facts, [loc for _, _, loc in rows], ids)
+        if hashed is not None:
+            creator = hashed
+    if creator is not None:
+        drafts.append(creator)
+    scope_purchased = config is not None and ids.get("purchased_curated") is not None and any(
+        s.purchased and scope_root_part(s.root, s.prefix) == root_part for s in config.all_inbox_scopes())
+    if scope_purchased:
+        drafts.append(Draft("purchased", True, PURCHASED_CURATED, ids.get("purchased_curated"),
+                            "Purchased: everything in this inbox scope is purchased"))
     if facts.release is not None:
         drafts.append(facts.release)
         value = facts.release.value
         # A release is only ever suggested under a creator; match the release of that creator only.
         purchased = None
-        if facts.creator is not None:
+        if creator is not None:
             purchased = session.scalars(
                 select(Release)
                 .join(Creator, Creator.id == Release.creator_id)
                 .where(
-                    func.lower(Creator.name) == str(facts.creator.value).lower(),
+                    func.lower(Creator.name) == str(creator.value).lower(),
                     func.lower(Release.title) == value["title"].lower(),
                     Release.purchased.is_(True),
                     (Release.date_hint.is_(None)) | (Release.date_hint == value["date"]),
                 )
                 .limit(1)
             ).first()
-        if purchased is not None:
+        if purchased is not None and not scope_purchased:
             drafts.append(Draft("purchased", True, RELEASE_CONF, ids.get("purchased_release"),
                                 f'Purchased: release "{purchased.title}" is marked purchased'))
     drafts.append(infer_print_type(print_files, rules, ids, presupported_rule))
@@ -327,6 +424,10 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     elif project_3mf is not None:
         drafts.append(Draft("thumbnail", project_3mf.file_id, THUMBNAIL_3MF, ids.get("thumbnail_3mf"),
                             f'Thumbnail from the preview inside 3MF "{_display_path(project_3mf)}"'))
+    if config is not None:
+        category = _curated_category(session, config, model_folders, ids)
+        if category is not None:
+            drafts.append(category)
     return [d for d in drafts if d.rule_id is not None]  # every suggestion carries a rule id
 
 
@@ -358,12 +459,14 @@ class SuggestPlan:
         return bool(self.supersede or self.add or self.name is not None or self.confidence != model.confidence)
 
 
-def plan_suggestions(session: Session, model: Model, rules: RuleSet) -> SuggestPlan | None:
+def plan_suggestions(
+    session: Session, model: Model, rules: RuleSet, config: Config | None = None
+) -> SuggestPlan | None:
     """The pending-suggestion changes for a candidate under `rules`; None for non-candidates. Read-only."""
     if model.status != "candidate":
         return None
     pinned = set(model.pinned_fields or [])
-    drafts = [d for d in compute(session, model, rules) if d.field not in pinned]
+    drafts = [d for d in compute(session, model, rules, config) if d.field not in pinned]
     labels = rule_labels(session, (d.rule_id for d in drafts))
     wanted = {d.field: (d, explain(d.text, d.rule_id, labels)) for d in drafts}
     pending = session.scalars(
@@ -400,13 +503,14 @@ def plan_suggestions(session: Session, model: Model, rules: RuleSet) -> SuggestP
     return SuggestPlan(keep, supersede, add, name, confidence)
 
 
-def suggest_for(session: Session, model: Model, rules: RuleSet) -> list[Suggestion]:
+def suggest_for(session: Session, model: Model, rules: RuleSet, config: Config | None = None) -> list[Suggestion]:
     """(Re)write the pending suggestions of a candidate model; returns its pending suggestions.
 
     A pending suggestion identical to a fresh one is kept; others for unpinned fields are
-    superseded. Pinned fields' suggestions are never touched. Non-candidates return [].
+    superseded. Pinned fields' suggestions are never touched. Non-candidates return []. Without a
+    `config` there are no curated category or purchased-scope suggestions.
     """
-    plan = plan_suggestions(session, model, rules)
+    plan = plan_suggestions(session, model, rules, config)
     if plan is None:
         return []
     for s in plan.supersede:

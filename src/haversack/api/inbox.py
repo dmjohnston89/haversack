@@ -19,7 +19,8 @@ from haversack.api import schemas
 from haversack.api.auth import require_owner
 from haversack.api.routes import SessionDep
 from haversack.db.models import (
-    Creator, File, Job, Location, Model, Release, SourceRoot, Suggestion, Variant, VariantFile,
+    Category, Creator, File, Job, Location, Model, ModelCategory, Release, SourceRoot, Suggestion, Variant,
+    VariantFile,
 )
 from haversack.intake import actions, suggest
 from haversack.intake.analyze import Analyzer, split_scope_key
@@ -27,6 +28,7 @@ from haversack.intake.preview3mf import embedded_preview
 from haversack.intake.rules import active_rules
 from haversack.intake.stats import inbox_stats
 from haversack.jobs.queue import enqueue
+from haversack.seed.store import PATH_SEP
 from haversack.sources.locate import file_paths
 from haversack.sources.readonly import open_ro
 
@@ -90,6 +92,30 @@ def _pending_value(session: Session, model_ids: list[int], field: str) -> dict[i
 
 def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _category_paths(session: Session) -> dict[int, tuple[str, str]]:
+    """Every Category's (name, ` › `-joined path from the top)."""
+    cats = {c.id: c for c in session.scalars(select(Category))}
+    out: dict[int, tuple[str, str]] = {}
+    for c in cats.values():
+        names, seen, p = [c.name], {c.id}, cats.get(c.parent_id) if c.parent_id is not None else None
+        while p is not None and p.id not in seen:
+            seen.add(p.id)
+            names.append(p.name)
+            p = cats.get(p.parent_id) if p.parent_id is not None else None
+        out[c.id] = (c.name, PATH_SEP.join(reversed(names)))
+    return out
+
+
+def _model_categories(session: Session, model_ids: list[int]) -> dict[int, list[int]]:
+    out: dict[int, list[int]] = {}
+    if model_ids:
+        for mid, cid in session.execute(
+            select(ModelCategory.model_id, ModelCategory.category_id).where(ModelCategory.model_id.in_(model_ids))
+        ):
+            out.setdefault(mid, []).append(cid)
+    return out
 
 
 def _folder(locs: list[Location]) -> str:
@@ -189,6 +215,8 @@ def inbox_list(
     pending_creator = _pending_value(session, ids, "creator")
     pending_thumb = _pending_value(session, ids, "thumbnail")
     pending_print = _pending_value(session, ids, "print_type")
+    linked = _model_categories(session, ids)
+    paths = _category_paths(session) if linked else {}
     items = []
     for m in models:
         thumb = m.thumbnail_file_id
@@ -201,6 +229,7 @@ def inbox_list(
             root=_root_of(m.scope_key), prefix=_folder(locs.get(m.id, [])), thumbnail_file_id=thumb,
             variant_chips=chips.get(m.id, []),
             print_type=m.print_type or _str_or_none(pending_print.get(m.id)),
+            categories=sorted(paths[c][1] for c in linked.get(m.id, []) if c in paths),
         ))
     return schemas.InboxPage(total=total, page=page, page_size=page_size, items=items)
 
@@ -225,6 +254,13 @@ def creators_list(session: SessionDep) -> list[schemas.CreatorOut]:
     return [schemas.CreatorOut(id=i, name=n, models=c) for i, n, c in rows]
 
 
+@router.get("/inbox/categories", response_model=list[schemas.CategoryOut])
+def categories_list(session: SessionDep) -> list[schemas.CategoryOut]:
+    """Every category with its ` › `-joined path, ordered by path, for picking a model's categories."""
+    rows = [schemas.CategoryOut(id=i, name=name, path=path) for i, (name, path) in _category_paths(session).items()]
+    return sorted(rows, key=lambda c: (c.path.lower(), c.id))
+
+
 @router.get("/inbox/add-files", response_model=list[schemas.AddFilesOut])
 def pending_add_files(session: SessionDep) -> list[schemas.AddFilesOut]:
     rows = session.execute(
@@ -244,6 +280,7 @@ def pending_add_files(session: SessionDep) -> list[schemas.AddFilesOut]:
 
 @router.get("/inbox/learn/preview", response_model=schemas.PreviewOut)
 def learn_preview(
+    request: Request,
     session: SessionDep,
     type: Literal["segment", "alias"],
     segment_key: str,
@@ -254,7 +291,8 @@ def learn_preview(
     if rule_kind is None:
         raise HTTPException(422, "a segment rule needs kind")
     try:
-        n = actions.preview_rule(session, rule_kind, {"segment_key": segment_key, "creator": creator or ""})
+        n = actions.preview_rule(session, rule_kind, {"segment_key": segment_key, "creator": creator or ""},
+                                 config=request.app.state.config)
     except actions.ActionError as exc:
         raise HTTPException(exc.status, str(exc)) from None
     return schemas.PreviewOut(affected=n)
@@ -319,6 +357,12 @@ def inbox_detail(model_id: int, session: SessionDep) -> schemas.InboxDetail:
     suggestions = session.scalars(
         select(Suggestion).where(Suggestion.model_id == model.id).order_by(Suggestion.id)
     ).all()
+    linked = _model_categories(session, [model.id]).get(model.id, [])
+    paths = _category_paths(session) if linked else {}
+    categories = sorted(
+        (schemas.CategoryOut(id=c, name=paths[c][0], path=paths[c][1]) for c in linked if c in paths),
+        key=lambda c: (c.path.lower(), c.id),
+    )
     return schemas.InboxDetail(
         id=model.id, name=model.name, status=model.status, confidence=model.confidence,
         scope_key=model.scope_key, root=_root_of(model.scope_key),
@@ -329,11 +373,13 @@ def inbox_detail(model_id: int, session: SessionDep) -> schemas.InboxDetail:
         variants=list(variants.values()),
         suggestions=[schemas.SuggestionOut.model_validate(s) for s in suggestions],
         segments=list(segments.values()),
+        categories=categories,
     )
 
 
 @router.post("/inbox/actions", response_model=schemas.InboxActionOut)
-def inbox_action(body: schemas.InboxActionIn, session: SessionDep) -> schemas.InboxActionOut:
+def inbox_action(body: schemas.InboxActionIn, request: Request, session: SessionDep) -> schemas.InboxActionOut:
+    config = request.app.state.config  # re-suggesting needs it for curated and purchased-scope suggestions
     if body.action == "accept":
         return schemas.InboxActionOut(batch_id=_run(session, actions.accept, body.ids))
     if body.action == "ignore":
@@ -341,27 +387,27 @@ def inbox_action(body: schemas.InboxActionIn, session: SessionDep) -> schemas.In
     if body.action == "set_field":
         if body.field is None:
             raise HTTPException(422, "set_field needs field")
-        return schemas.InboxActionOut(batch_id=_run(session, actions.set_field, body.ids, body.field, body.value))
+        return schemas.InboxActionOut(batch_id=_run(session, actions.set_field, body.ids, body.field, body.value, config=config))
     if body.action == "merge":
         if body.into_id is None:
             raise HTTPException(422, "merge needs into_id")
-        return schemas.InboxActionOut(batch_id=_run(session, actions.merge, body.ids, body.into_id))
+        return schemas.InboxActionOut(batch_id=_run(session, actions.merge, body.ids, body.into_id, config=config))
     if body.action == "split":
         if len(body.ids) != 1:
             raise HTTPException(422, "split takes exactly one model id")
         batch_id, new_id = _run(session, actions.split, body.ids[0], variant_ids=body.variant_ids,
-                                file_ids=body.file_ids)
+                                file_ids=body.file_ids, config=config)
         return schemas.InboxActionOut(batch_id=batch_id, model_id=new_id)
     if body.action == "set_support" and body.file_ids:
         if len(body.ids) != 1 or body.variant_ids or not isinstance(body.value, str):
             raise HTTPException(422, "set_support on files takes one model id, file ids and a support value")
         return schemas.InboxActionOut(
-            batch_id=_run(session, actions.set_file_support, body.ids[0], body.file_ids, body.value))
+            batch_id=_run(session, actions.set_file_support, body.ids[0], body.file_ids, body.value, config=config))
     if body.action == "set_support":
         if len(body.ids) != 1 or len(body.variant_ids) != 1 or not isinstance(body.value, str):
             raise HTTPException(422, "set_support takes one model id, one variant id and a support value")
         return schemas.InboxActionOut(
-            batch_id=_run(session, actions.set_support, body.ids[0], body.variant_ids[0], body.value))
+            batch_id=_run(session, actions.set_support, body.ids[0], body.variant_ids[0], body.value, config=config))
     # accept_add_files / reject_add_files
     suggestion_id = body.suggestion_id if body.suggestion_id is not None else (body.ids[0] if body.ids else None)
     if suggestion_id is None:
@@ -376,15 +422,16 @@ def inbox_undo(session: SessionDep) -> schemas.UndoOut:
 
 
 @router.post("/inbox/learn", response_model=schemas.LearnOut)
-def inbox_learn(body: schemas.LearnIn, session: SessionDep) -> schemas.LearnOut:
+def inbox_learn(body: schemas.LearnIn, request: Request, session: SessionDep) -> schemas.LearnOut:
+    config = request.app.state.config
     if body.type == "segment":
         if body.kind is None:
             raise HTTPException(422, "a segment rule needs kind")
-        result = _run(session, actions.learn_segment, body.segment_key, body.kind)
+        result = _run(session, actions.learn_segment, body.segment_key, body.kind, config=config)
     else:
         if not body.creator:
             raise HTTPException(422, "an alias needs creator")
-        result = _run(session, actions.learn_alias, body.segment_key, body.creator)
+        result = _run(session, actions.learn_alias, body.segment_key, body.creator, config=config)
     return schemas.LearnOut(batch_id=result.batch_id, rule_id=result.rule_id, affected=result.affected)
 
 

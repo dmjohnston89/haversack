@@ -35,3 +35,13 @@ priority = 40
 [[inbox.scopes]]
 root = "consolidated"
 prefix = "Downloads"
+
+# Optional: a curated folder tree whose structure seeds categories and creators.
+# [curated]
+# root = "consolidated"
+# prefix = "Curated"
+# Put the curated tree in the import inbox too; purchased = true suggests "purchased" for its candidates.
+# [[inbox.scopes]]
+# root = "consolidated"
+# prefix = "Curated"
+# purchased = true

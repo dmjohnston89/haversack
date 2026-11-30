@@ -51,6 +51,15 @@ class InboxScope:
 
     root: str  # name of a [[roots]] entry
     prefix: str = ""
+    purchased: bool = False  # files under this scope are purchased (curated sets)
+
+
+@dataclass(frozen=True)
+class CuratedConfig:
+    """The curated folder tree seeding categories and creators: `prefix` is a folder path under the root."""
+
+    root: str  # name of a [[roots]] entry
+    prefix: str
 
 
 @dataclass(frozen=True)
@@ -82,6 +91,7 @@ class Config:
     lan_owner_port: int | None = None
     lan_allowed_hosts: tuple[str, ...] = ()  # extra Host names the LAN port accepts, lowercased, no ports
     inbox_scopes: list[InboxScope] = field(default_factory=list)  # as configured; see all_inbox_scopes
+    curated: CuratedConfig | None = None
     geometry_support_detection: bool = False  # M3d: only `support measure` (always on there) uses geometry
 
     def __post_init__(self) -> None:
@@ -182,6 +192,20 @@ def _parse_consolidate(raw: dict, base: str, roots: list[RootConfig]) -> Consoli
     return ConsolidateConfig(target=target, sources=sources)
 
 
+def _clean_prefix(prefix, what: str) -> str:
+    prefix = str(prefix).replace("\\", "/").strip("/")
+    if any(part in (".", "..") for part in prefix.split("/")):
+        raise ValueError(f"{what}: prefix {prefix!r} must not contain '.' or '..'")
+    return prefix
+
+
+def _parse_curated(raw: dict, roots: list[RootConfig]) -> CuratedConfig:
+    root = raw.get("root")
+    if root not in {r.name for r in roots}:
+        raise ValueError(f"curated: unknown root {root!r} (not in [[roots]])")
+    return CuratedConfig(root=root, prefix=_clean_prefix(raw.get("prefix", ""), "curated"))
+
+
 def _parse_inbox(raw: dict, roots: list[RootConfig]) -> list[InboxScope]:
     root_names = {r.name for r in roots}
     scopes: list[InboxScope] = []
@@ -189,10 +213,11 @@ def _parse_inbox(raw: dict, roots: list[RootConfig]) -> list[InboxScope]:
         root = item.get("root")
         if root not in root_names:
             raise ValueError(f"inbox scope: unknown root {root!r} (not in [[roots]])")
-        prefix = str(item.get("prefix", "")).replace("\\", "/").strip("/")
-        if any(part in (".", "..") for part in prefix.split("/")):
-            raise ValueError(f"inbox scope {root!r}: prefix {prefix!r} must not contain '.' or '..'")
-        scopes.append(InboxScope(root=root, prefix=prefix))
+        prefix = _clean_prefix(item.get("prefix", ""), f"inbox scope {root!r}")
+        purchased = item.get("purchased", False)
+        if not isinstance(purchased, bool):
+            raise ValueError(f"inbox scope {root!r}: purchased must be true or false, not {purchased!r}")
+        scopes.append(InboxScope(root=root, prefix=prefix, purchased=purchased))
     return scopes
 
 
@@ -270,6 +295,7 @@ def load_config(path: Path | None = None) -> Config:
     lan_allowed_hosts = _parse_hosts(env_hosts.split(",") if env_hosts else raw.get("lan_allowed_hosts", []))
     access = _parse_access(raw.get("access", {}))
     inbox_scopes = _parse_inbox(raw.get("inbox", {}), roots)
+    curated = _parse_curated(raw["curated"], roots) if "curated" in raw else None
     geometry = raw.get("geometry_support_detection", False)
     if not isinstance(geometry, bool):
         raise ValueError(f"geometry_support_detection must be true or false, not {geometry!r}")
@@ -287,6 +313,7 @@ def load_config(path: Path | None = None) -> Config:
         lan_owner_port=lan_owner_port,
         lan_allowed_hosts=lan_allowed_hosts,
         inbox_scopes=inbox_scopes,
+        curated=curated,
         geometry_support_detection=geometry,
     )
     _check_paths(config, base)

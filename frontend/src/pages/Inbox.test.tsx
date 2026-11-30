@@ -25,6 +25,7 @@ function row(id: number, name: string, confidence: number, chips = [chip('unknow
     prefix: `Grimforge/${name}`,
     thumbnail_file_id: null,
     variant_chips: chips,
+    categories: id === 1 ? ['Monsters › Behir', 'Monsters › Aberrations › Blue Slaad'] : [],
   }
 }
 
@@ -49,6 +50,7 @@ const detail = {
   notes: null,
   thumbnail_file_id: null,
   pinned_fields: [],
+  categories: [] as { id: number; name: string; path: string }[],
   variants: [
     {
       id: 11,
@@ -86,6 +88,12 @@ const detail = {
     { raw: 'Supported', display: 'Supported', key: 'supported', kind: 'noise', role: 'noise', rule_ids: [1] },
   ],
 }
+
+const CATEGORIES = [
+  { id: 5, name: 'Blue Slaad', path: 'Monsters › Aberrations › Blue Slaad' },
+  { id: 6, name: 'Red Slaad', path: 'Monsters › Aberrations › Red Slaad' },
+  { id: 7, name: 'Behir', path: 'Monsters › Behir' },
+]
 
 interface Call {
   method: string
@@ -130,6 +138,7 @@ function mockApi(role: 'owner' | 'viewer' = 'owner') {
       if (p === '/api/roots') return json([])
       if (p === '/api/inbox/add-files') return json(addFiles)
       if (p === '/api/inbox/creators') return json([{ id: 3, name: 'Caleb Makes', models: 2 }, { id: 1, name: 'Grimforge Studio', models: 1 }])
+      if (p === '/api/inbox/categories') return json(CATEGORIES)
       if (p === '/api/inbox/learn/preview') return json({ affected: 3 })
       if (p === '/api/inbox/learn') return json({ batch_id: 9, rule_id: 77, affected: 3 })
       if (p === '/api/inbox/undo') return json({ batch_id: 5 })
@@ -363,6 +372,86 @@ describe('Inbox page', () => {
     await userEvent.click(within(banner.closest('li') as HTMLElement).getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(posts('/api/inbox/actions')).toHaveLength(1))
     expect(posts('/api/inbox/actions')[0].body).toEqual({ action: 'reject_add_files', ids: [], suggestion_id: 31 })
+  })
+
+  it('shows a suggested category path with its explanation', async () => {
+    detailOverride = {
+      ...detail,
+      suggestions: [
+        ...detail.suggestions,
+        {
+          id: 9,
+          field: 'category',
+          value: [7],
+          confidence: 0.7,
+          rule_id: 80,
+          explanation: 'Folder "Behir" is under curated Monsters (rule normalize/category-curated)',
+          status: 'pending',
+        },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    expect(await within(panel).findByText('Monsters › Behir')).toBeInTheDocument()
+    expect(within(panel).getByText(/is under curated Monsters/)).toBeInTheDocument()
+  })
+
+  it('edits categories: search, tick two, save posts the ids', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await userEvent.click(await within(panel).findByRole('button', { name: 'Edit Category' }))
+    await userEvent.type(await within(panel).findByRole('searchbox', { name: 'Search categories' }), 'slaad')
+    expect(within(panel).queryByRole('checkbox', { name: 'Monsters › Behir' })).toBeNull()
+    await userEvent.click(within(panel).getByRole('checkbox', { name: /Red Slaad/ }))
+    await userEvent.click(within(panel).getByRole('checkbox', { name: /Blue Slaad/ }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(1))
+    expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1], field: 'category', value: [6, 5] })
+  })
+
+  it('seeds the category editor only with suggested ids that still exist', async () => {
+    detailOverride = {
+      ...detail,
+      suggestions: [
+        ...detail.suggestions,
+        {
+          id: 9,
+          field: 'category',
+          value: [7, 99],
+          confidence: 0.7,
+          rule_id: 80,
+          explanation: 'Folder "Behir" is under curated Monsters (rule normalize/category-curated)',
+          status: 'pending',
+        },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await within(panel).findByText('Monsters › Behir')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Edit Category' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(1))
+    expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1], field: 'category', value: [7] })
+  })
+
+  it('sets a category on the selected rows', async () => {
+    wrap(<Inbox />)
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select Behir' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select Ogre' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Set category…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(await within(dialog).findByRole('checkbox', { name: /Red Slaad/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Set category' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(1))
+    expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1, 2], field: 'category', value: [6] })
+  })
+
+  it('lists the first category with a +N for the rest', async () => {
+    wrap(<Inbox />)
+    const behir = await screen.findByRole('row', { name: /Behir/ })
+    expect(within(behir).getByText('Monsters › Behir')).toBeInTheDocument()
+    expect(within(behir).getByText('+1')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Category' })).toBeInTheDocument()
   })
 })
 

@@ -306,6 +306,7 @@
 @media (max-width: 600px) {
   .col_location,
   .col_creator,
+  .col_categories,
   .col_files {
     display: none;
   }
@@ -344,4 +345,9 @@
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
+}
+
+.seedLink {
+  margin-left: auto;
+  font-size: 0.85rem;
 }

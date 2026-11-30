@@ -23,6 +23,7 @@ export type VariantChip = components['schemas']['VariantChip']
 export type InboxActionIn = components['schemas']['InboxActionIn']
 export type AddFiles = components['schemas']['AddFilesOut']
 export type CreatorRecord = components['schemas']['CreatorOut']
+export type SeedProposal = components['schemas']['SeedProposalOut']
 
 export const BUSY_MESSAGE = 'Haversack is busy right now. Try again in a moment.'
 export const OWNER_ONLY_MESSAGE = 'Not allowed: the inbox is for the owner only.'

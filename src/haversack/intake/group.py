@@ -406,7 +406,7 @@ def group_scope(
                 if merges is None and any(m.status == "ignored" for m in existing.get(key, [])):
                     merges = merge_targets(session)
                 _place(session, key, members, existing.get(key, []), merges or {}, rules, add_files,
-                       fresh_add_files, stats, infer)
+                       fresh_add_files, stats, infer, config)
             if monotonic() - started >= COMMIT_SECONDS:
                 break
         session.commit()
@@ -427,7 +427,7 @@ def group_scope(
         elif target.status == "candidate":  # accepted no longer (an undo): its files join it as usual
             fresh_add_files.discard(target.id)
             _attach(session, target, members, stats, infer)
-            suggest_for(session, target, rules)
+            suggest_for(session, target, rules, config)
             stats.candidates_updated += 1
         else:
             fresh_add_files.discard(target.id)
@@ -441,6 +441,7 @@ def group_scope(
 def _place(
     session: Session, key: str, members: list[tuple[Location, PathInfo]], models: list[Model],
     merges: dict[int, int], rules, add_files: dict, fresh_add_files: set[int], stats: GroupStats, infer: Infer,
+    config: Config,
 ) -> None:
     """Put one key's new files where they belong, by the (just re-read) status of its models."""
     models = sorted(models, key=lambda m: (_STATUS_ORDER.get(m.status, 9), m.id))
@@ -453,14 +454,14 @@ def _place(
         session.add(target)
         session.flush()
         _attach(session, target, members, stats, infer)
-        suggest_for(session, target, rules)
+        suggest_for(session, target, rules, config)
         stats.candidates_new += 1
     elif target.status == "accepted":
         add_files.setdefault(target.id, (target, []))[1].extend(members)  # one suggestion per model
         fresh_add_files.add(target.id)
     elif target.status == "candidate":
         _attach(session, target, members, stats, infer)
-        suggest_for(session, target, rules)
+        suggest_for(session, target, rules, config)
         stats.candidates_updated += 1
     # an ignored model is left alone, and its new files stay out of the inbox
 

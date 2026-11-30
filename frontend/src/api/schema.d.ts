@@ -211,6 +211,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Categories List
+         * @description Every category with its ` › `-joined path, ordered by path, for picking a model's categories.
+         */
+        get: operations["categories_list_api_inbox_categories_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/inbox/add-files": {
         parameters: {
             query?: never;
@@ -350,6 +370,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/seed/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Proposals */
+        get: operations["proposals_api_seed_proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/seed/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan */
+        post: operations["scan_api_seed_scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/seed/proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit */
+        patch: operations["edit_api_seed_proposals__proposal_id__patch"];
+        trace?: never;
+    };
+    "/api/seed/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Category */
+        post: operations["add_category_api_seed_categories_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/seed/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply */
+        post: operations["apply_api_seed_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/seed/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report */
+        get: operations["report_api_seed_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -369,6 +491,15 @@ export interface components {
             files: number;
             /** Explanation */
             explanation: string | null;
+        };
+        /** CategoryOut */
+        CategoryOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
         };
         /** CreatorOut */
         CreatorOut: {
@@ -536,6 +667,11 @@ export interface components {
             suggestions: components["schemas"]["SuggestionOut"][];
             /** Segments */
             segments: components["schemas"]["SegmentOut"][];
+            /**
+             * Categories
+             * @default []
+             */
+            categories: components["schemas"]["CategoryOut"][];
         };
         /** InboxFileOut */
         InboxFileOut: {
@@ -596,6 +732,11 @@ export interface components {
              * @default []
              */
             variant_chips: components["schemas"]["VariantChip"][];
+            /**
+             * Categories
+             * @default []
+             */
+            categories: string[];
         };
         /** InboxStatsOut */
         InboxStatsOut: {
@@ -734,6 +875,181 @@ export interface components {
             missing_count: number;
             /** Hashed Count */
             hashed_count: number;
+        };
+        /** SeedApplyCategories */
+        SeedApplyCategories: {
+            /** Created */
+            created: number;
+            /** Updated */
+            updated: number;
+        };
+        /** SeedApplyCreators */
+        SeedApplyCreators: {
+            /** Created */
+            created: number;
+            /** Linked */
+            linked: number;
+            /** Aliases */
+            aliases: number;
+        };
+        /** SeedApplyOut */
+        SeedApplyOut: {
+            categories: components["schemas"]["SeedApplyCategories"];
+            creators: components["schemas"]["SeedApplyCreators"];
+            withdrawn: components["schemas"]["SeedApplyWithdrawn"];
+        };
+        /** SeedApplyWithdrawn */
+        SeedApplyWithdrawn: {
+            /** Categories */
+            categories: number;
+            /** Aliases */
+            aliases: number;
+            /** Rules */
+            rules: number;
+        };
+        /** SeedCategoryIn */
+        SeedCategoryIn: {
+            /** Name */
+            name: string;
+            /** Parent Id */
+            parent_id?: number | null;
+        };
+        /**
+         * SeedEditIn
+         * @description Fields left out are left unchanged; `parent_id: null` moves a category to the top level.
+         */
+        SeedEditIn: {
+            /** Name */
+            name?: string | null;
+            /** Status */
+            status?: ("proposed" | "confirmed" | "dropped" | "merged") | null;
+            /** Role */
+            role?: ("set" | "group" | "creature") | null;
+            /** Parent Id */
+            parent_id?: number | null;
+            /** Merged Into Id */
+            merged_into_id?: number | null;
+            /** Add Spelling */
+            add_spelling?: string | null;
+        };
+        /** SeedProposalOut */
+        SeedProposalOut: {
+            /** Id */
+            id: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "category" | "creator";
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Role */
+            role: string | null;
+            /** Parent Id */
+            parent_id: number | null;
+            /** Status */
+            status: string;
+            /** Merged Into Id */
+            merged_into_id: number | null;
+            /** Applied Id */
+            applied_id: number | null;
+            /** Folders */
+            folders: string[];
+            /** Folder Count */
+            folder_count: number;
+            /** Files */
+            files: number | null;
+            /** Spellings */
+            spellings: string[];
+            /** Examples */
+            examples: string[];
+            /** Source */
+            source: string | null;
+        };
+        /** SeedReportCategories */
+        SeedReportCategories: {
+            /** Confirmed */
+            confirmed: number;
+            /** Proposed */
+            proposed: number;
+            /** By Set */
+            by_set: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Tree */
+            tree: components["schemas"]["SeedTreeNode"][];
+        };
+        /** SeedReportCreator */
+        SeedReportCreator: {
+            /** Name */
+            name: string;
+            /** Applied */
+            applied: boolean;
+            /** Aliases */
+            aliases: number;
+            /** Source */
+            source: string | null;
+        };
+        /** SeedReportCreators */
+        SeedReportCreators: {
+            /** Confirmed */
+            confirmed: number;
+            /** Aliases */
+            aliases: number;
+            /** Items */
+            items: components["schemas"]["SeedReportCreator"][];
+        };
+        /** SeedReportFiles */
+        SeedReportFiles: {
+            /** Total */
+            total: number;
+            /** With Nas Copy */
+            with_nas_copy: number;
+            /** Nas Copy Under Creator */
+            nas_copy_under_creator: number;
+            /** By Set */
+            by_set: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+        };
+        /** SeedReportOut */
+        SeedReportOut: {
+            categories: components["schemas"]["SeedReportCategories"];
+            creators: components["schemas"]["SeedReportCreators"];
+            curated_files: components["schemas"]["SeedReportFiles"];
+        };
+        /** SeedScanCounts */
+        SeedScanCounts: {
+            /** New */
+            new: number;
+            /** Kept */
+            kept: number;
+        };
+        /** SeedScanOut */
+        SeedScanOut: {
+            categories: components["schemas"]["SeedScanCounts"];
+            creators: components["schemas"]["SeedScanCounts"];
+        };
+        /** SeedTreeNode */
+        SeedTreeNode: {
+            /** Id */
+            id: number | null;
+            /** Proposal Id */
+            proposal_id: number;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Files */
+            files: number;
+            /** Folders */
+            folders: string[];
         };
         /** SegmentOut */
         SegmentOut: {
@@ -1127,6 +1443,26 @@ export interface operations {
             };
         };
     };
+    categories_list_api_inbox_categories_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryOut"][];
+                };
+            };
+        };
+    };
     pending_add_files_api_inbox_add_files_get: {
         parameters: {
             query?: never;
@@ -1345,6 +1681,165 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    proposals_api_seed_proposals_get: {
+        parameters: {
+            query?: {
+                kind?: ("category" | "creator") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedProposalOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scan_api_seed_scan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedScanOut"];
+                };
+            };
+        };
+    };
+    edit_api_seed_proposals__proposal_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeedEditIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedProposalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_category_api_seed_categories_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeedCategoryIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedProposalOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_api_seed_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedApplyOut"];
+                };
+            };
+        };
+    };
+    report_api_seed_report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedReportOut"];
                 };
             };
         };
