@@ -3,6 +3,7 @@ import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-tab
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, ApiError, postInboxAction, unwrap, type InboxAction, type InboxRow } from '../api/client'
+import CategoryPicker from '../components/CategoryPicker'
 import CandidateDetail, { type Run } from '../components/CandidateDetail'
 import CreatorInput from '../components/CreatorInput'
 import Dialog from '../components/Dialog'
@@ -42,6 +43,20 @@ const columns = col.columns([
   col.display({ id: 'thumb', header: '', cell: ({ row }) => <Thumb fileId={row.original.thumbnail_file_id} /> }),
   col.accessor('name', { id: 'name', header: 'Name', cell: (c) => <strong>{c.getValue()}</strong> }),
   col.accessor('creator', { id: 'creator', header: 'Creator', cell: (c) => c.getValue() ?? <span className="muted">—</span> }),
+  col.display({
+    id: 'categories',
+    header: 'Category',
+    cell: ({ row }) => {
+      const [first, ...more] = row.original.categories ?? []
+      if (!first) return <span className="muted">—</span>
+      return (
+        <span title={(row.original.categories ?? []).join(', ')}>
+          {first}
+          {more.length > 0 && <span className="muted"> +{more.length}</span>}
+        </span>
+      )
+    },
+  }),
   col.display({ id: 'variants', header: 'Variants', cell: ({ row }) => <VariantChips variants={row.original.variant_chips} fdm={row.original.print_type === 'fdm'} /> }),
   col.accessor('files', { id: 'files', header: 'Files' }),
   col.accessor('confidence', { id: 'confidence', header: 'Confidence', cell: (c) => <ConfidenceBar value={c.getValue()} /> }),
@@ -97,6 +112,7 @@ type Pending =
   | { kind: 'acceptAll'; ids: number[]; threshold: number }
   | { kind: 'creator' }
   | { kind: 'printType' }
+  | { kind: 'category' }
   | { kind: 'merge' }
 
 export default function Inbox() {
@@ -484,6 +500,9 @@ export default function Inbox() {
         <button type="button" disabled={!n || busy || status === 'ignored'} onClick={() => setPending({ kind: 'printType' })}>
           Set print type…
         </button>
+        <button type="button" disabled={!n || busy || status === 'ignored'} onClick={() => setPending({ kind: 'category' })}>
+          Set category…
+        </button>
         <button type="button" disabled={n < 2 || busy || !isCandidates} onClick={() => setPending({ kind: 'merge' })}>
           Merge…
         </button>
@@ -687,6 +706,20 @@ export default function Inbox() {
           }}
         />
       )}
+      {pending?.kind === 'category' && (
+        <CategoryDialog
+          title={`Set category on ${plural(n, 'model')}`}
+          busy={busy}
+          onCancel={closeDialog}
+          onConfirm={async (value) => {
+            const ok = await bulk(
+              (ids) => ({ action: 'set_field', ids, field: 'category', value }),
+              (k) => `Category set on ${plural(k, 'model')}.`,
+            )
+            if (ok) closeDialog()
+          }}
+        />
+      )}
       {pending?.kind === 'merge' && (
         <MergeDialog
           rows={[...selected.values()].sort((a, b) => a.id - b.id)}
@@ -759,7 +792,27 @@ function TextDialog({
           )}
         </label>
       )}
-      <p className="muted">This overrides the suggestion and is kept on later regroups.</p>
+      <p className="muted">This overrides the suggestion.</p>
+    </Dialog>
+  )
+}
+
+function CategoryDialog({
+  title,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  title: string
+  busy: boolean
+  onCancel: () => void
+  onConfirm: (ids: number[]) => void
+}) {
+  const [ids, setIds] = useState<number[]>([])
+  return (
+    <Dialog title={title} confirmLabel="Set category" busy={busy} onCancel={onCancel} onConfirm={() => onConfirm(ids)}>
+      <CategoryPicker value={ids} onChange={setIds} />
+      <p className="muted">This replaces their categories (none chosen clears them).</p>
     </Dialog>
   )
 }

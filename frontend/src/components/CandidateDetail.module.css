@@ -439,3 +439,18 @@
   color: var(--text) !important;
   font-size: 0.9rem !important;
 }
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.catChip {
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: #eceef1;
+  overflow-wrap: anywhere;
+}

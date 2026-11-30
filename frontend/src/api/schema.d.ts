@@ -211,6 +211,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Categories List
+         * @description Every category with its ` › `-joined path, ordered by path, for picking a model's categories.
+         */
+        get: operations["categories_list_api_inbox_categories_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/inbox/add-files": {
         parameters: {
             query?: never;
@@ -472,6 +492,15 @@ export interface components {
             /** Explanation */
             explanation: string | null;
         };
+        /** CategoryOut */
+        CategoryOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+        };
         /** CreatorOut */
         CreatorOut: {
             /** Id */
@@ -638,6 +667,11 @@ export interface components {
             suggestions: components["schemas"]["SuggestionOut"][];
             /** Segments */
             segments: components["schemas"]["SegmentOut"][];
+            /**
+             * Categories
+             * @default []
+             */
+            categories: components["schemas"]["CategoryOut"][];
         };
         /** InboxFileOut */
         InboxFileOut: {
@@ -698,6 +732,11 @@ export interface components {
              * @default []
              */
             variant_chips: components["schemas"]["VariantChip"][];
+            /**
+             * Categories
+             * @default []
+             */
+            categories: string[];
         };
         /** InboxStatsOut */
         InboxStatsOut: {
@@ -1400,6 +1439,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreatorOut"][];
+                };
+            };
+        };
+    };
+    categories_list_api_inbox_categories_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryOut"][];
                 };
             };
         };

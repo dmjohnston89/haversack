@@ -306,6 +306,7 @@
 @media (max-width: 600px) {
   .col_location,
   .col_creator,
+  .col_categories,
   .col_files {
     display: none;
   }

@@ -11,6 +11,7 @@ import {
 } from '../api/client'
 import { chipLabel, formatBytes } from '../format'
 import styles from './CandidateDetail.module.css'
+import CategoryPicker, { useCategories } from './CategoryPicker'
 import CreatorInput from './CreatorInput'
 import Dialog from './Dialog'
 import { ConfidenceBar, SupportChip, Thumb } from './InboxBits'
@@ -27,6 +28,7 @@ const LABELS: Record<string, string> = {
   creator: 'Creator',
   release: 'Release',
   print_type: 'Print type',
+  category: 'Category',
   thumbnail: 'Thumbnail',
   purchased: 'Purchased',
   tags: 'Tags',
@@ -83,7 +85,7 @@ function Detail({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
   const pending = d.suggestions.filter((s) => s.status === 'pending')
   const byField = new Map(pending.map((s) => [s.field, s]))
   const thumb = d.thumbnail_file_id ?? (typeof byField.get('thumbnail')?.value === 'number' ? (byField.get('thumbnail')!.value as number) : null)
-  const others = pending.filter((s) => !(EDITABLE as readonly string[]).includes(s.field) && s.field !== 'add_files')
+  const others = pending.filter((s) => !(EDITABLE as readonly string[]).includes(s.field) && s.field !== 'add_files' && s.field !== 'category')
   const addFiles = byField.get('add_files')
   const isCandidate = d.status === 'candidate'
   const fileCount = d.variants.reduce((n, v) => n + v.files.length, 0)
@@ -164,6 +166,7 @@ function Detail({ d, run, busy }: { d: InboxDetail; run: Run; busy: boolean }) {
         {EDITABLE.map((f) => (
           <FieldRow key={f} d={d} field={f} suggestion={byField.get(f)} run={run} busy={busy} />
         ))}
+        <CategoryRow d={d} suggestion={byField.get('category')} run={run} busy={busy} />
         {others.map((s) => (
           <div key={s.id} className={styles.field}>
             <div className={styles.fieldLine}>
@@ -248,6 +251,69 @@ function FieldRow({
           run={run}
           busy={busy}
         />
+      )}
+    </div>
+  )
+}
+
+function CategoryRow({ d, suggestion, run, busy }: { d: InboxDetail; suggestion?: Suggestion; run: Run; busy: boolean }) {
+  const cats = useCategories()
+  const [editing, setEditing] = useState(false)
+  const paths = new Map((cats.data ?? []).map((c) => [c.id, c.path]))
+  const suggestedIds = Array.isArray(suggestion?.value) ? (suggestion.value as number[]) : []
+  const suggested = suggestedIds.map((id) => paths.get(id)).filter((p): p is string => Boolean(p))
+  const [chosen, setChosen] = useState<number[]>([])
+  const start = () => {
+    setChosen(d.categories.length ? d.categories.map((c) => c.id) : suggestedIds)
+    setEditing(true)
+  }
+  return (
+    <div className={styles.field}>
+      <div className={styles.fieldLine}>
+        <span className={styles.fieldLabel}>{LABELS.category}</span>
+        {d.categories.length > 0 ? (
+          <span className={styles.chips}>
+            {d.categories.map((c) => (
+              <span key={c.id} className={styles.catChip}>
+                {c.path}
+              </span>
+            ))}
+          </span>
+        ) : suggested.length > 0 ? (
+          <span className={styles.suggested} title="Suggested; applied when you accept">
+            {suggested.join('; ')}
+          </span>
+        ) : (
+          <span className="muted">not set</span>
+        )}
+        {!editing && (
+          <button type="button" className={styles.edit} onClick={start} aria-label="Edit Category">
+            Edit
+          </button>
+        )}
+      </div>
+      {suggestion && <Why s={suggestion} />}
+      {editing && (
+        <form
+          className={styles.editor}
+          onSubmit={(e) => {
+            e.preventDefault()
+            void run(
+              () => postInboxAction({ action: 'set_field', ids: [d.id], field: 'category', value: chosen }),
+              'Category updated.',
+            ).then((ok) => ok && setEditing(false))
+          }}
+        >
+          <CategoryPicker value={chosen} onChange={setChosen} />
+          <div className={styles.editorActions}>
+            <button type="submit" className={styles.primary} disabled={busy}>
+              Save
+            </button>
+            <button type="button" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
       )}
     </div>
   )
