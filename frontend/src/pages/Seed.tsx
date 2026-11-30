@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { api, unwrap, type SeedProposal } from '../api/client'
+import { PickerList, type PickerOption } from '../components/CategoryPicker'
 import Toast, { type ToastMessage } from '../components/Toast'
 import styles from './Seed.module.css'
 
@@ -12,12 +13,24 @@ type Edit = Partial<{
   parent_id: number | null
   merged_into_id: number
   add_spelling: string
+  add_keyword: string
+  remove_keyword: string
 }>
 
 type Patch = (id: number, body: Edit) => void
 
 const HIDDEN = new Set(['dropped', 'merged'])
 const byName = (a: SeedProposal, b: SeedProposal) => a.name.localeCompare(b.name)
+function pathOf(rows: SeedProposal[], id: number): string {
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const names: string[] = []
+  let cur = byId.get(id)
+  for (let n = 0; cur && n < 50; n++) {
+    names.unshift(cur.name)
+    cur = cur.parent_id === null ? undefined : byId.get(cur.parent_id)
+  }
+  return names.join(' › ')
+}
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
 
 function counts(rows: SeedProposal[]) {
@@ -95,20 +108,51 @@ function InlineInput({ label, initial, onSave, onCancel }: { label: string; init
   )
 }
 
+function FolderItem({ folder, options, patch, busy }: { folder: SeedProposal; options: PickerOption[]; patch: Patch; busy: boolean }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <li className={styles.folder} data-testid={`folder-${folder.key}`}>
+      <span className={styles.name}>{folder.key}</span>
+      {folder.remap && <span className={styles.badge}>{`needs re-map (was ${folder.remap})`}</span>}
+      <span className={`muted ${styles.count}`}>{plural(folder.files ?? 0, 'file')}</span>
+      <button type="button" disabled={busy} aria-expanded={open} onClick={() => setOpen(!open)}>
+        Map to…
+      </button>
+      {open && (
+        <PickerList
+          options={options.filter((o) => o.id !== folder.parent_id)}
+          value={[]}
+          onChange={(ids) => {
+            if (ids.length) {
+              patch(folder.id, { parent_id: ids[ids.length - 1] })
+              setOpen(false)
+            }
+          }}
+        />
+      )}
+    </li>
+  )
+}
+
 function Row({
   row,
   depth,
   all,
   patch,
   busy,
+  folders = [],
+  options = [],
 }: {
   row: SeedProposal
   depth: number
   all: SeedProposal[]
   patch: Patch
   busy: boolean
+  folders?: SeedProposal[]
+  options?: PickerOption[]
 }) {
-  const [mode, setMode] = useState<'rename' | 'alias' | null>(null)
+  const [mode, setMode] = useState<'rename' | 'alias' | 'keyword' | null>(null)
+  const [showFolders, setShowFolders] = useState(false)
   const isCat = row.kind === 'category'
   const candidates = all.filter((r) => r.id !== row.id && !HIDDEN.has(r.status))
   const parents = isCat ? candidates.filter((r) => !descendants(all, row.id).has(r.id)) : []
@@ -141,7 +185,31 @@ function Row({
         <span className={`muted ${styles.count}`}>
           {isCat ? plural(row.files ?? 0, 'file') : `${plural(row.folder_count, 'folder')} · ${plural(row.files ?? 0, 'file')}`}
         </span>
+        {isCat && (
+          <button type="button" aria-expanded={showFolders} disabled={folders.length === 0} onClick={() => setShowFolders(!showFolders)}>
+            {plural(folders.length, 'folder')}
+          </button>
+        )}
       </div>
+      {isCat && row.keywords.length > 0 && (
+        <div className={styles.chips}>
+          {row.keywords.map((k) => (
+            <span key={k} className={styles.chip}>
+              {k}
+              <button type="button" aria-label={`Remove keyword ${k}`} disabled={busy} onClick={() => patch(row.id, { remove_keyword: k })}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {isCat && showFolders && (
+        <ul className={styles.folders}>
+          {folders.map((f) => (
+            <FolderItem key={f.id} folder={f} options={options} patch={patch} busy={busy} />
+          ))}
+        </ul>
+      )}
       {!isCat && row.examples.length > 0 && (
         <div className={`muted ${styles.examples}`}>{row.examples.map((e) => `"${e}"`).join(', ')}</div>
       )}
@@ -151,11 +219,18 @@ function Row({
             <InlineInput label="New name" initial={row.name} onSave={(name) => done({ name })} onCancel={close} />
           ) : mode === 'alias' ? (
             <InlineInput label="New alias" initial="" onSave={(add_spelling) => done({ add_spelling })} onCancel={close} />
+          ) : mode === 'keyword' ? (
+            <InlineInput label="New keyword" initial="" onSave={(add_keyword) => done({ add_keyword })} onCancel={close} />
           ) : (
             <>
               <button type="button" disabled={busy} onClick={() => setMode('rename')}>
                 Rename
               </button>
+              {isCat && (
+                <button type="button" disabled={busy} onClick={() => setMode('keyword')}>
+                  Keywords…
+                </button>
+              )}
               {isCat && (
                 <>
                   <select
@@ -239,11 +314,38 @@ export default function Seed() {
     queryKey: ['seed', 'creator'],
     queryFn: () => unwrap(api.GET('/api/seed/proposals', { params: { query: { kind: 'creator' } } })),
   })
+  const folders = useQuery({
+    queryKey: ['seed', 'folder'],
+    queryFn: () => unwrap(api.GET('/api/seed/proposals', { params: { query: { kind: 'folder' } } })),
+  })
+  const folderRows = useMemo(() => folders.data ?? [], [folders.data])
   const catRows = useMemo(() => cats.data ?? [], [cats.data])
   const creatorRows = useMemo(() => creators.data ?? [], [creators.data])
   const shownCats = catRows.filter((r) => showDropped || !HIDDEN.has(r.status))
   const shownCreators = creatorRows.filter((r) => showDropped || !HIDDEN.has(r.status)).sort(byName)
   const tree = useMemo(() => flatten(shownCats), [shownCats])
+  const options = useMemo<PickerOption[]>(
+    () =>
+      catRows
+        .filter((r) => !HIDDEN.has(r.status))
+        .map((r) => ({ id: r.id, path: pathOf(catRows, r.id) }))
+        .sort((a, b) => a.path.localeCompare(b.path)),
+    [catRows],
+  )
+  // A folder shows under the category it maps to (a merged one's target); one with none, or whose category
+  // was dropped (it needs a re-map), shows under Unsorted.
+  const unsorted = useMemo(
+    () => folderRows.filter((f) => (f.mapped_to ?? null) === null).sort((a, b) => a.key.localeCompare(b.key)),
+    [folderRows],
+  )
+  const mappedTo = useMemo(() => {
+    const m = new Map<number, SeedProposal[]>()
+    for (const f of folderRows) {
+      const to = f.mapped_to ?? null
+      if (to !== null) m.set(to, [...(m.get(to) ?? []), f])
+    }
+    return m
+  }, [folderRows])
 
   const fail = (err: unknown) => setToast({ text: err instanceof Error ? err.message : String(err), error: true })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['seed'] })
@@ -269,7 +371,7 @@ export default function Seed() {
     void guarded(async () => {
       const r = await unwrap(api.POST('/api/seed/scan'))
       setToast({
-        text: `Re-scanned. Categories: ${r.categories.new} new, ${r.categories.kept} kept. Creators: ${r.creators.new} new, ${r.creators.kept} kept.`,
+        text: `Re-scanned. Categories: ${r.categories.new} new, ${r.categories.kept} kept. Creators: ${r.creators.new} new, ${r.creators.kept} kept. Folders: ${r.folders.mapped} mapped, ${r.folders.unsorted} unsorted.`,
       })
     })
 
@@ -294,7 +396,7 @@ export default function Seed() {
       })
     })
 
-  const loadError = cats.error ?? creators.error
+  const loadError = cats.error ?? creators.error ?? folders.error
 
   return (
     <>
@@ -320,10 +422,20 @@ export default function Seed() {
       <div className={styles.columns}>
         <section aria-label="Categories">
           <h2>{`Categories (${counts(catRows)})`}</h2>
+          {unsorted.length > 0 && (
+            <div className={styles.unsorted} role="region" aria-label="Unsorted">
+              <h3>{`Unsorted (${unsorted.length})`}</h3>
+              <ul className={styles.folders}>
+                {unsorted.map((f) => (
+                  <FolderItem key={f.id} folder={f} options={options} patch={patch} busy={busy} />
+                ))}
+              </ul>
+            </div>
+          )}
           {cats.data && tree.length === 0 && <p className="muted">No categories to show. Try Re-scan.</p>}
           <ul className={styles.list}>
             {tree.map(({ row, depth }) => (
-              <Row key={row.id} row={row} depth={depth} all={catRows} patch={patch} busy={busy} />
+              <Row key={row.id} row={row} depth={depth} all={catRows} patch={patch} busy={busy} folders={mappedTo.get(row.id)} options={options} />
             ))}
           </ul>
         </section>

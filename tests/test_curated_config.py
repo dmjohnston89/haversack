@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from sqlalchemy import inspect, text
 
@@ -86,3 +88,10 @@ def test_builtin_rules_present(tmp_path):
     assert ops["creator-patreon-dash"] == "creator_pattern"
     patreon = next(e for e in rs.normalize if e.name == "creator-patreon-dash")
     assert patreon.regex.match("Patreon - Some Name").group("name") == "Some Name"
+
+
+def test_curated_keywords_path(tmp_path):
+    cfg = load_config(_write(tmp_path, '[curated]\nroot = "lib"\nprefix = "x"\nkeywords = "/data/x.toml"\n'))
+    assert cfg.curated.keywords == Path("/data/x.toml")
+    cfg = load_config(_write(tmp_path, '[curated]\nroot = "lib"\nprefix = "x"\n'))
+    assert cfg.curated.keywords is None

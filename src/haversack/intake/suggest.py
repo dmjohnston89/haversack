@@ -23,6 +23,7 @@ from haversack.intake.rules import Entry, RuleSet
 from haversack.intake.tokens import model_stem
 from haversack.kinds import KIND_EXTENSIONS
 from haversack.seed.store import category_for_path, creator_matcher
+from haversack.seed.taxonomy import KeywordMatcher
 
 NAME_SEGMENT, NAME_STEM = 0.8, 0.5
 CREATOR_ALIAS, CREATOR_PATTERN = 0.9, 0.6
@@ -32,6 +33,7 @@ THUMBNAIL = 0.6
 THUMBNAIL_3MF = 0.5  # the slicer's own preview inside a 3MF, used only when no image is found
 NO_CREATOR_FACTOR = 0.9
 CATEGORY_CURATED, PURCHASED_CURATED, CREATOR_HASH = 0.8, 0.8, 0.7
+CATEGORY_KEYWORD = 0.4
 
 PROJECT_EXTS = frozenset(KIND_EXTENSIONS["slicer_project"])  # Lychee / Chitubox projects are resin-only
 RESIN_SLICED_EXTS = frozenset(KIND_EXTENSIONS["sliced"] - {"gcode"})
@@ -272,6 +274,45 @@ def _curated_category(session: Session, config: Config, folders: list[tuple[int,
                  f'Category "{cat.name if cat else cat_id}" from the curated folder tree')
 
 
+def _keyword_category(session: Session, rules: RuleSet, names: list[str], ids) -> Draft | None:
+    """The category whose keywords match the model's own name, else its own folder's name (never an ancestor)."""
+    rule_id = ids.get("category_keyword")
+    if rule_id is None:
+        return None
+    entries = []
+    for raw in rules.category_keywords:
+        try:
+            cat_id, words = int(raw.payload["category_id"]), list(raw.payload["keywords"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if session.get(Category, cat_id) is not None:
+            entries.append((cat_id, words))
+    if not entries:
+        return None
+    matcher = KeywordMatcher(entries)
+    for name in names:
+        hit = _deepest_on_one_chain(session, matcher.best(name))
+        if hit is not None:
+            cat = session.get(Category, hit[0])
+            return Draft("category", [hit[0]], CATEGORY_KEYWORD, rule_id,
+                         f'Category "{cat.name}" from the word "{hit[1]}"')
+    return None
+
+
+def _deepest_on_one_chain(session: Session, hits: list[tuple[int, str]]) -> tuple[int, str] | None:
+    """The one best keyword hit, or, when the tied categories all lie on one Category ancestor chain (a
+    creature and its family), the deepest of them. A tie across unrelated categories gives None."""
+    for cat_id, phrase in hits:
+        above: set[int] = set()
+        cat = session.get(Category, cat_id)
+        while cat is not None and cat.parent_id is not None and cat.parent_id not in above:
+            above.add(cat.parent_id)
+            cat = session.get(Category, cat.parent_id)
+        if all(other == cat_id or other in above for other, _ in hits):
+            return cat_id, phrase
+    return None
+
+
 def _hash_creator(session: Session, analyzer: Analyzer, facts: _Facts, locs: list[Location], ids) -> Draft | None:
     """The creator that the library (NAS) copies of the model's mesh files sit under: one creator must hold
     a strict majority of the files that have a copy under any creator."""
@@ -428,6 +469,15 @@ def compute(session: Session, model: Model, rules: RuleSet, config: Config | Non
         category = _curated_category(session, config, model_folders, ids)
         if category is not None:
             drafts.append(category)
+    if not any(d.field == "category" for d in drafts):
+        own = [model.name or ""]
+        for _, folder in model_folders:
+            last = folder.rsplit("/", 1)[-1]
+            if last and last not in own:
+                own.append(last)
+        keyword = _keyword_category(session, rules, own, ids)
+        if keyword is not None:
+            drafts.append(keyword)
     return [d for d in drafts if d.rule_id is not None]  # every suggestion carries a rule id
 
 

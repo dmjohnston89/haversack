@@ -22,6 +22,18 @@ function cat(id: number, name: string, over: Record<string, unknown> = {}) {
     spellings: [],
     examples: [],
     source: null,
+    keywords: [],
+    pick: null,
+    ...over,
+  }
+}
+
+function folder(id: number, key: string, over: Record<string, unknown> = {}) {
+  return {
+    ...cat(id, key.split('/').pop() as string, { key, role: null, folders: [], folder_count: 0, files: 4, pick: null }),
+    kind: 'folder',
+    mapped_to: null,
+    remap: null,
     ...over,
   }
 }
@@ -43,6 +55,8 @@ function creator(id: number, name: string, over: Record<string, unknown> = {}) {
     spellings: [name],
     examples: [`${name} - 2021-03 - March`],
     source: 'folder',
+    keywords: [],
+    pick: null,
     ...over,
   }
 }
@@ -51,9 +65,14 @@ const PROPOSALS = [
   cat(1, 'Monsters', { files: 100 }),
   cat(2, 'Aberrations', { parent_id: 1, role: 'group', files: 40 }),
   cat(3, 'Nothic', { parent_id: 2, role: 'creature', files: 8 }),
-  cat(4, 'Behir', { parent_id: 1, role: 'creature', files: 6, status: 'confirmed' }),
+  cat(4, 'Behir', { parent_id: 1, role: 'creature', files: 6, status: 'confirmed', keywords: ['behir', 'wyrm'], folder_count: 1 }),
+  folder(20, 'Monsters/Behir', { parent_id: 4, mapped_to: 4, pick: 'monsters/behir' }),
+  folder(21, 'Misc/Odd Thing', { files: 3 }),
   cat(5, 'Minis'),
   cat(6, 'Old Thing', { status: 'dropped' }),
+  cat(7, 'Behemoth', { parent_id: 1, role: 'creature', status: 'merged', merged_into_id: 4 }),
+  folder(22, 'Old/Stuff', { parent_id: 6, remap: 'Old Thing', files: 2 }),
+  folder(23, 'Monsters/Behemoth', { parent_id: 7, mapped_to: 4 }),
   creator(10, 'Creator A'),
   creator(11, 'Line B', { status: 'confirmed', source: 'existing' }),
   creator(12, 'Creator Z', { status: 'merged', merged_into_id: 10 }),
@@ -88,7 +107,7 @@ function mockApi() {
         const id = Number(p.split('/').pop())
         return json({ ...PROPOSALS.find((r) => r.id === id), ...(calls[calls.length - 1].body as object) })
       }
-      if (p === '/api/seed/scan') return json({ categories: { new: 2, kept: 5 }, creators: { new: 1, kept: 3 } })
+      if (p === '/api/seed/scan') return json({ categories: { new: 2, kept: 5 }, creators: { new: 1, kept: 3 }, folders: { mapped: 5, unsorted: 2 } })
       if (p === '/api/seed/apply')
         return json({
           categories: { created: 4, updated: 2 },
@@ -240,5 +259,72 @@ describe('Seed page', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Show dropped' }))
     expect(screen.getByTestId('cat-Old Thing')).toBeInTheDocument()
     expect(screen.getByTestId('creator-Creator Z')).toBeInTheDocument()
+  })
+
+  it('shows keywords and the folder count, and expands the mapped folders', async () => {
+    wrap()
+    const row = await screen.findByTestId('cat-Behir')
+    expect(within(row).getByText('wyrm')).toBeInTheDocument()
+    const toggle = await within(row).findByRole('button', { name: '2 folders' })
+    expect(within(row).queryByText('Monsters/Behir')).toBeNull()
+    await userEvent.click(toggle)
+    expect(within(row).getByText('Monsters/Behir')).toBeInTheDocument()
+  })
+
+  it('lists unmapped folders under Unsorted and maps one with a patch', async () => {
+    wrap()
+    const region = await screen.findByRole('region', { name: 'Unsorted' })
+    expect(within(region).getByText('Misc/Odd Thing')).toBeInTheDocument()
+    expect(within(region).getByText('3 files')).toBeInTheDocument()
+    expect(within(region).queryByText('Monsters/Behir')).toBeNull()
+    const odd = within(region).getByTestId('folder-Misc/Odd Thing')
+    await userEvent.click(within(odd).getByRole('button', { name: 'Map to…' }))
+    await userEvent.click(within(odd).getByRole('checkbox', { name: 'Monsters › Aberrations' }))
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/21', body: { parent_id: 2 } })
+  })
+
+  it('re-maps a mapped folder from the expanded list', async () => {
+    wrap()
+    const row = await screen.findByTestId('cat-Behir')
+    await userEvent.click(await within(row).findByRole('button', { name: '2 folders' }))
+    const behir = within(row).getByTestId('folder-Monsters/Behir')
+    await userEvent.click(within(behir).getByRole('button', { name: 'Map to…' }))
+    await userEvent.click(within(behir).getByRole('checkbox', { name: 'Minis' }))
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/20', body: { parent_id: 5 } })
+  })
+
+  it('lists folders of a dropped category under Unsorted as needing a re-map', async () => {
+    wrap()
+    const region = await screen.findByRole('region', { name: 'Unsorted' })
+    expect(within(region).getByRole('heading', { name: 'Unsorted (2)' })).toBeInTheDocument()
+    const item = within(region).getByTestId('folder-Old/Stuff')
+    expect(within(item).getByText('needs re-map (was Old Thing)')).toBeInTheDocument()
+    expect(within(within(region).getByTestId('folder-Misc/Odd Thing')).queryByText(/needs re-map/)).toBeNull()
+    await userEvent.click(within(item).getByRole('button', { name: 'Map to…' }))
+    await userEvent.click(within(item).getByRole('checkbox', { name: 'Minis' }))
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/22', body: { parent_id: 5 } })
+  })
+
+  it('shows the folders of a merged category under its merge target', async () => {
+    wrap()
+    const row = await screen.findByTestId('cat-Behir')
+    await userEvent.click(await within(row).findByRole('button', { name: '2 folders' }))
+    expect(within(row).getByText('Monsters/Behemoth')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Unsorted' })).queryByText('Monsters/Behemoth')).toBeNull()
+  })
+
+  it('adds and removes a keyword', async () => {
+    wrap()
+    const row = await screen.findByTestId('cat-Behir')
+    await userEvent.click(within(row).getByRole('button', { name: 'Keywords…' }))
+    await userEvent.type(within(row).getByRole('textbox', { name: 'New keyword' }), 'worm{Enter}')
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/4', body: { add_keyword: 'worm' } })
+    await userEvent.click(within(row).getByRole('button', { name: 'Remove keyword wyrm' }))
+    await waitFor(() => expect(patches()).toHaveLength(2))
+    expect(patches()[1]).toMatchObject({ path: '/api/seed/proposals/4', body: { remove_keyword: 'wyrm' } })
   })
 })

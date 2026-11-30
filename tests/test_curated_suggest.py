@@ -39,6 +39,12 @@ NAS = {
     "Unsorted/Knight/knight.stl": KNIGHT,
     "Creator A - 2021-03 - March/Archer/archer.stl": ARCHER,
 }
+CR = "miniatures/creatures"
+AB = f"{CR}/aberrations"
+NOTHIC = f"{AB}/nothic"
+GAUTH = f"{AB}/gauth"
+BEHIR_K = f"{CR}/monstrosities/behir"
+HEROES = "miniatures/characters/heroes"
 CURATED_SCOPE = InboxScope("cur", "Curated", purchased=True)
 OTHER_SCOPE = InboxScope("cur", "Downloads")
 
@@ -145,17 +151,22 @@ def test_curated_candidate_gets_category_and_purchased(make_env):
     env.group()
     ids = env.ids()
     pending = env.pending("Nothic")
-    assert pending["category"].value == [env.cat_id("monsters/aberrations/nothic")]
+    assert pending["category"].value == [env.cat_id(NOTHIC)]
     assert env.session.get(Category, pending["category"].value[0]).name == "Nothic"
     assert pending["category"].rule_id == ids["category_curated"]
     assert pending["category"].confidence == 0.8
     assert (pending["purchased"].value, pending["purchased"].rule_id) == (True, ids["purchased_curated"])
-    assert env.category_of("Behir") == [env.cat_id("monsters/behir")]
-    assert env.category_of("Knight") == [env.cat_id("minis")]  # a set with no children: its folders map to it
+    assert env.category_of("Behir") == [env.cat_id(BEHIR_K)]
+    assert env.category_of("Knight") == [env.cat_id(HEROES)]  # mapped by the keyword "knight"
+    assert env.category_of("Rogue") == [env.cat_id(HEROES)]  # under an unmatched folder: tried on its own
+    assert env.category_of("Archer") is None  # an Unsorted folder
     thing = env.pending("Thing")  # not under the curated prefix, in an unflagged scope
     assert "category" not in thing and "purchased" not in thing
     env.resuggest(config=None)  # without a config: no curated or purchased-scope suggestions
-    assert "category" not in env.pending("Nothic") and "purchased" not in env.pending("Nothic")
+    pending = env.pending("Nothic")
+    assert "purchased" not in pending
+    # only the keyword one: "nothic" names both the creature and its family; the deeper one wins
+    assert (pending["category"].value, pending["category"].rule_id) == ([env.cat_id(NOTHIC)], ids["category_keyword"])
 
 
 def test_unconfirmed_proposals_never_suggest(make_env):
@@ -164,18 +175,18 @@ def test_unconfirmed_proposals_never_suggest(make_env):
     env.group()
     for name in ("Behir", "Nothic", "Gauth", "Knight"):
         assert env.category_of(name) is None
-    env.confirm("monsters", "monsters/aberrations", "monsters/aberrations/gauth")
+    env.confirm(CR, AB, GAUTH)
     env.resuggest()
     assert env.category_of("Gauth") is None  # confirmed but not yet applied: no Category id to suggest
     env.apply()
     env.resuggest()
-    assert env.category_of("Gauth") == [env.cat_id("monsters/aberrations/gauth")]
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]  # creature proposed: its group
-    assert env.category_of("Behir") == [env.cat_id("monsters")]  # creature proposed: its set
+    assert env.category_of("Gauth") == [env.cat_id(GAUTH)]
+    assert env.category_of("Nothic") == [env.cat_id(AB)]  # creature proposed: its family
+    assert env.category_of("Behir") == [env.cat_id(CR)]  # creature and family proposed: Creatures
     assert env.category_of("Knight") is None  # nothing confirmed above it
-    env.confirm("monsters/aberrations/nothic")  # confirmed after the last apply: still no Category of its own
+    env.confirm(NOTHIC)  # confirmed after the last apply: still no Category of its own
     env.resuggest()
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    assert env.category_of("Nothic") == [env.cat_id(AB)]
     suggested = {v for s in env.session.scalars(select(Suggestion).where(
         Suggestion.field == "category", Suggestion.status == "pending")) for v in s.value}
     confirmed = {r.applied_id for r in env.session.scalars(
@@ -187,30 +198,29 @@ def test_dropped_creature_falls_back_to_group(make_env):
     env = make_env()
     env.confirm_all()
     env.apply()
-    nothic_cat = env.cat_id("monsters/aberrations/nothic")
-    store.edit(env.session, env.row("monsters/aberrations/nothic").id, status="dropped")
+    nothic_cat = env.cat_id(NOTHIC)
+    store.edit(env.session, env.row(NOTHIC).id, status="dropped")
     env.session.commit()
     env.group()  # dropped but not yet re-applied: its Category row still exists, and is never suggested
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    assert env.category_of("Nothic") == [env.cat_id(AB)]
     env.apply()
     env.resuggest()
     assert env.session.get(Category, nothic_cat) is None
-    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
-    store.edit(env.session, env.row("monsters/aberrations").id, status="dropped")
+    assert env.category_of("Nothic") == [env.cat_id(AB)]
+    store.edit(env.session, env.row(AB).id, status="dropped")
     env.session.commit()
     env.resuggest()
-    assert env.category_of("Nothic") == [env.cat_id("monsters")]  # the nearest confirmed ancestor
+    assert env.category_of("Nothic") == [env.cat_id(CR)]  # the nearest confirmed ancestor
 
 
 def test_merged_duplicate_maps_to_target(make_env):
     env = make_env()
     env.confirm_all()
-    store.edit(env.session, env.row("monsters/aberrations/gauth").id,
-               merged_into_id=env.row("monsters/aberrations/nothic").id)
+    store.edit(env.session, env.row(GAUTH).id, merged_into_id=env.row(NOTHIC).id)
     env.session.commit()
     env.apply()
     env.group()
-    assert env.category_of("Gauth") == [env.cat_id("monsters/aberrations/nothic")]
+    assert env.category_of("Gauth") == [env.cat_id(NOTHIC)]
 
 
 def test_creator_from_nas_copies_majority(make_env):
@@ -252,12 +262,12 @@ def test_undo_skips_links_to_categories_deleted_since(make_env):
     env.apply()
     env.group()
     model = env.model("Nothic")
-    x, y = env.cat_id("monsters/aberrations/nothic"), env.cat_id("monsters/aberrations")
+    x, y = env.cat_id(NOTHIC), env.cat_id(AB)
     actions.set_field(env.session, [model.id], "category", [x], config=env.cfg)
     env.session.commit()
     actions.set_field(env.session, [model.id], "category", [y], config=env.cfg)
     env.session.commit()
-    store.edit(env.session, env.row("monsters/aberrations/nothic").id, status="dropped")
+    store.edit(env.session, env.row(NOTHIC).id, status="dropped")
     env.session.commit()
     env.apply()  # X is no longer used by any model: its Category goes
     assert env.session.get(Category, x) is None
@@ -300,3 +310,82 @@ def test_merged_seed_creator_hash_matches_target(make_env):
     ids = env.ids()
     behir = env.pending("Behir")["creator"]
     assert (behir.value, behir.rule_id) == ("Creator B", ids["creator_hash_match"])
+
+
+def _keyword_env(make_env, files, confirm=True):
+    env = make_env()
+    if files:
+        make_tree(env.cur, files)
+        scan_root(env.session, env.cfg, "cur")
+        hash_pending(env.session, env.cfg, mode="all")
+        env.session.commit()
+    if confirm:
+        env.confirm("miniatures", CR, f"{CR}/undead")
+        env.apply()
+    env.group()
+    return env
+
+
+def test_keyword_suggestion_for_downloads_candidate(make_env):
+    env = _keyword_env(make_env, {"Downloads/Zombie Horde/zh.stl": 301})
+    s = env.pending("Zombie Horde")["category"]
+    assert s.value == [env.cat_id(f"{CR}/undead")]
+    assert s.rule_id == env.ids()["category_keyword"] and s.confidence == 0.4
+    assert s.explanation.startswith('Category "Undead" from the word "zombie"')
+    env.resuggest(config=None)
+    assert env.category_of("Zombie Horde") == [env.cat_id(f"{CR}/undead")]
+
+
+def test_keyword_never_uses_ancestors(make_env):
+    env = _keyword_env(make_env, {"Downloads/Zombie Release/Dragon Rider/k.stl": 302})
+    assert env.category_of("Dragon Rider") is None
+
+
+def test_keyword_unconfirmed_never_suggests(make_env):
+    env = _keyword_env(make_env, {"Downloads/Zombie Horde/zh.stl": 301}, confirm=False)
+    assert env.category_of("Zombie Horde") is None
+
+
+def test_curated_beats_keyword(make_env):
+    env = make_env()
+    env.confirm_all()
+    env.apply()
+    env.group()
+    s = env.pending("Nothic")["category"]
+    assert s.rule_id == env.ids()["category_curated"]
+
+
+def _skeleton_creature(env):
+    undead = env.row(f"{CR}/undead")
+    skeleton = store.add_category(env.session, "Skeleton", undead.id)
+    store.edit(env.session, skeleton.id, add_keyword="skeleton")
+    env.session.commit()
+    env.apply()
+    return skeleton
+
+
+def test_keyword_tie_on_one_chain_picks_the_deepest(make_env):
+    env = _keyword_env(make_env, {"Downloads/Skeleton Archers/sa.stl": 303}, confirm=True)
+    skeleton = _skeleton_creature(env)
+    env.resuggest()
+    s = env.pending("Skeleton Archers")["category"]
+    assert s.value == [skeleton.applied_id]
+    assert s.explanation.startswith('Category "Skeleton" from the word "skeleton"')
+
+
+def test_keyword_tie_across_unrelated_categories_gives_none(make_env):
+    env = _keyword_env(make_env, {"Downloads/Owlbear Zombie/oz.stl": 304}, confirm=True)
+    env.confirm(f"{CR}/monstrosities")
+    env.apply()
+    env.resuggest()
+    assert env.category_of("Owlbear Zombie") is None
+
+
+def test_keyword_tie_with_unconfirmed_creature_never_suggests_it(make_env):
+    env = _keyword_env(make_env, {"Downloads/Skeleton Archers/sa.stl": 303}, confirm=True)
+    skeleton = _skeleton_creature(env)
+    store.edit(env.session, skeleton.id, status="proposed")
+    env.session.commit()
+    env.apply()
+    env.resuggest()
+    assert env.category_of("Skeleton Archers") == [env.cat_id(f"{CR}/undead")]

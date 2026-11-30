@@ -817,7 +817,11 @@ def seed_scan_cmd(config: Path | None = typer.Option(None, "--config", help="Pat
     finally:
         engine.dispose()
     typer.echo(_table(["proposals", "new", "kept"],
-                      [[kind, c["new"], c["kept"]] for kind, c in counts.items()]))
+                      [[kind, counts[kind]["new"], counts[kind]["kept"]] for kind in ("categories", "creators")]))
+    folders = counts["folders"]
+    typer.echo(f"Folders: {folders['mapped']:,} mapped, {folders['unsorted']:,} unsorted")
+    if (counts.get("keywords_file") or "").startswith("skipped: "):
+        typer.echo(f"Keywords file skipped: {counts['keywords_file'].removeprefix('skipped: ')}")
 
 
 @seed_app.command("report")
@@ -834,9 +838,11 @@ def seed_report_cmd(config: Path | None = typer.Option(None, "--config", help="P
         engine.dispose()
     cats, creators, files = rep["categories"], rep["creators"], rep["curated_files"]
     typer.echo(f"Categories: {cats['confirmed']:,} confirmed, {cats['proposed']:,} proposed")
+    typer.echo(f"Folders: {rep['folders']['mapped']:,} mapped, {rep['folders']['unsorted']:,} unsorted")
     if cats["tree"]:
-        typer.echo(_table(["category", "files", "applied"],
-                          [[t["path"], t["files"], "yes" if t["id"] is not None else "no"] for t in cats["tree"]]))
+        typer.echo(_table(["category", "files", "keywords", "applied"],
+                          [[t["path"], t["files"], t["keywords"], "yes" if t["id"] is not None else "no"]
+                           for t in cats["tree"]]))
     if cats["by_set"]:
         typer.echo("")
         typer.echo(_table(["set", "confirmed", "proposed"],

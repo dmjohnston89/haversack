@@ -931,6 +931,10 @@ export interface components {
             merged_into_id?: number | null;
             /** Add Spelling */
             add_spelling?: string | null;
+            /** Add Keyword */
+            add_keyword?: string | null;
+            /** Remove Keyword */
+            remove_keyword?: string | null;
         };
         /** SeedProposalOut */
         SeedProposalOut: {
@@ -940,7 +944,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "category" | "creator";
+            kind: "category" | "creator" | "folder";
             /** Key */
             key: string;
             /** Name */
@@ -967,6 +971,17 @@ export interface components {
             examples: string[];
             /** Source */
             source: string | null;
+            /**
+             * Keywords
+             * @default []
+             */
+            keywords: string[];
+            /** Pick */
+            pick?: string | null;
+            /** Mapped To */
+            mapped_to?: number | null;
+            /** Remap */
+            remap?: string | null;
         };
         /** SeedReportCategories */
         SeedReportCategories: {
@@ -1031,10 +1046,20 @@ export interface components {
             /** Kept */
             kept: number;
         };
+        /** SeedScanFolders */
+        SeedScanFolders: {
+            /** Mapped */
+            mapped: number;
+            /** Unsorted */
+            unsorted: number;
+        };
         /** SeedScanOut */
         SeedScanOut: {
             categories: components["schemas"]["SeedScanCounts"];
             creators: components["schemas"]["SeedScanCounts"];
+            folders: components["schemas"]["SeedScanFolders"];
+            /** Keywords File */
+            keywords_file?: string | null;
         };
         /** SeedTreeNode */
         SeedTreeNode: {
@@ -1050,6 +1075,11 @@ export interface components {
             files: number;
             /** Folders */
             folders: string[];
+            /**
+             * Keywords
+             * @default 0
+             */
+            keywords: number;
         };
         /** SegmentOut */
         SegmentOut: {
@@ -1688,7 +1718,7 @@ export interface operations {
     proposals_api_seed_proposals_get: {
         parameters: {
             query?: {
-                kind?: ("category" | "creator") | null;
+                kind?: ("category" | "creator" | "folder") | null;
             };
             header?: never;
             path?: never;

@@ -60,6 +60,7 @@ class CuratedConfig:
 
     root: str  # name of a [[roots]] entry
     prefix: str
+    keywords: Path | None = None  # extra category keywords (TOML: category path -> list)
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,8 @@ def _parse_curated(raw: dict, roots: list[RootConfig]) -> CuratedConfig:
     root = raw.get("root")
     if root not in {r.name for r in roots}:
         raise ValueError(f"curated: unknown root {root!r} (not in [[roots]])")
-    return CuratedConfig(root=root, prefix=_clean_prefix(raw.get("prefix", ""), "curated"))
+    keywords = Path(raw["keywords"]) if "keywords" in raw else None
+    return CuratedConfig(root=root, prefix=_clean_prefix(raw.get("prefix", ""), "curated"), keywords=keywords)
 
 
 def _parse_inbox(raw: dict, roots: list[RootConfig]) -> list[InboxScope]:

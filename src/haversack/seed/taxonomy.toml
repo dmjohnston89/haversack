@@ -1,0 +1,145 @@
+# Built-in category tree. Parents come before children; keywords are matched against model names.
+
+[[node]]
+path = "Miniatures"
+keywords = []
+
+[[node]]
+path = "Miniatures/Characters"
+keywords = []
+
+[[node]]
+path = "Terrain & scenery"
+keywords = []
+
+[[node]]
+path = "Gaming accessories"
+keywords = []
+
+[[node]]
+path = "Miniatures/Creatures"
+keywords = ["monster", "creature", "bestiary"]
+
+[[node]]
+path = "Miniatures/Creatures/Dragons"
+keywords = ["dragon", "drake", "wyrm", "wyrmling", "wyvern", "dracolich", "hydra", "pseudodragon", "guivre"]
+
+[[node]]
+path = "Miniatures/Creatures/Undead"
+keywords = ["undead", "skeleton", "zombie", "ghoul", "ghast", "wight", "lich", "mummy", "mummified", "vampire", "wraith", "specter", "spectre", "ghost", "banshee", "revenant", "death knight", "bone naga", "flameskull", "flaming skull", "bodak", "dullahan", "deathlock"]
+
+[[node]]
+path = "Miniatures/Creatures/Fiends"
+keywords = ["fiend", "demon", "devil", "daemon", "imp", "quasit", "balor", "barlgura", "yochlol", "hezrou", "vrock", "glabrezu", "marilith", "nalfeshnee", "pit fiend", "erinyes", "hellhound", "hell hound", "succubus", "incubus", "rakshasa", "yugoloth", "demogorgon", "cambion"]
+
+[[node]]
+path = "Miniatures/Creatures/Aberrations"
+keywords = ["aberration", "beholder", "spectator", "gazer", "mind flayer", "illithid", "aboleth", "gibbering mouther", "nothic", "grell", "chuul", "otyugh", "intellect devourer", "elder brain", "neogi", "slaad", "slaadi", "cloaker", "flumph", "star spawn", "eye tyrant", "grick", "ulitharid", "tentacle"]
+
+[[node]]
+path = "Miniatures/Creatures/Monstrosities"
+keywords = ["monstrosity", "owlbear", "basilisk", "medusa", "manticore", "chimera", "griffin", "griffon", "hippogriff", "harpy", "minotaur", "mimic", "roper", "behir", "bulette", "ankheg", "displacer beast", "rust monster", "gorgon", "cockatrice", "yuan ti", "naga", "sphinx", "lamia", "kraken", "drider", "ettercap", "hook horror", "phase spider", "purple worm", "remorhaz", "tarrasque", "werewolf", "wererat", "lycanthrope", "centaur", "peryton", "umber hulk", "carrion crawler", "darkmantle"]
+
+[[node]]
+path = "Miniatures/Creatures/Giants & Ogres"
+keywords = ["giant", "ogre", "troll", "ettin", "cyclops", "fomorian", "oni", "titan", "jotunn"]
+
+[[node]]
+path = "Miniatures/Creatures/Goblinoids & Orcs"
+keywords = ["goblin", "hobgoblin", "bugbear", "orc", "kobold", "gnoll", "troglodyte", "orog", "lizardfolk", "kenku", "grung", "derro", "duergar", "quaggoth", "ratfolk", "grimlock", "kuo toa", "tortle"]
+
+[[node]]
+path = "Miniatures/Creatures/Beasts & Animals"
+keywords = ["beast", "animal", "bear", "wolf", "rat", "spider", "snake", "constrictor", "octopus", "badger", "beetle", "toad", "frog", "boar", "horse", "mastiff", "dog", "cat", "lion", "tiger", "panther", "ape", "baboon", "orangutan", "raven", "owl", "eagle", "hawk", "bat", "shark", "crocodile", "scorpion", "insect", "turtle", "goat", "elephant", "mammoth", "dinosaur", "dino", "allosaurus", "tyrannosaurus", "raptor", "stirge", "worg", "warg", "rabbit"]
+
+[[node]]
+path = "Miniatures/Creatures/Elementals & Constructs"
+keywords = ["elemental", "golem", "animated armor", "shield guardian", "helmed horror", "homunculus", "modron", "construct", "xorn", "galeb duhr", "mephit", "invisible stalker", "water weird", "gargoyle", "salamander", "djinni", "efreeti", "genie", "automaton", "clockwork"]
+
+[[node]]
+path = "Miniatures/Creatures/Plants, Fungi & Oozes"
+keywords = ["ooze", "jelly", "pudding", "gelatinous cube", "fungus", "fungi", "myconid", "shrieker", "violet fungus", "twig blight", "vine blight", "needle blight", "blight", "shambling mound", "treant", "mold", "spore"]
+
+[[node]]
+path = "Miniatures/Creatures/Fey & Celestials"
+keywords = ["fey", "pixie", "sprite", "satyr", "dryad", "nymph", "hag", "unicorn", "pegasus", "angel", "deva", "planetar", "couatl", "ki rin", "celestial", "eladrin", "phoenix", "almiraj"]
+
+[[node]]
+path = "Miniatures/Characters/Heroes"
+keywords = ["adventurer", "paladin", "barbarian", "rogue", "ranger", "wizard", "sorcerer", "warlock", "cleric", "druid", "bard", "fighter", "monk", "artificer", "player character", "party", "knight"]
+
+[[node]]
+path = "Miniatures/Characters/NPCs & townsfolk"
+keywords = ["npc", "villager", "townsfolk", "townfolk", "commoner", "merchant", "innkeeper", "tavern patron", "citizen", "noble", "priest", "blacksmith", "peasant", "guard"]
+
+[[node]]
+path = "Miniatures/Characters/Villains & foes"
+keywords = ["villain", "cultist", "cult fanatic", "bandit", "ruffian", "thug", "brigand", "pirate", "mercenary", "sellsword", "assassin", "necromancer", "warlord", "raider", "militia"]
+
+[[node]]
+path = "Miniatures/Sci-fi & modern"
+keywords = ["sci fi", "scifi", "trooper", "alien", "mech", "robot", "space marine", "cyberpunk", "wasteland", "soldier"]
+
+[[node]]
+path = "Miniatures/Busts"
+keywords = ["bust"]
+
+[[node]]
+path = "Terrain & scenery/Modular tiles & walls"
+keywords = ["dungeon tile", "tile", "wall", "floor", "doorway", "door", "archway", "arrow slit", "prison cell"]
+
+[[node]]
+path = "Terrain & scenery/Buildings & structures"
+keywords = ["building", "house", "hut", "tavern", "inn", "church", "temple", "tower", "castle", "keep", "ruin", "cottage", "shop", "windmill", "well", "bridge", "fort", "fortress", "dock", "pier", "ship", "wagon", "cart", "market stall", "train", "railway"]
+
+[[node]]
+path = "Terrain & scenery/Scatter & props"
+keywords = ["scatter", "prop", "barrel", "crate", "chest", "furniture", "table", "chair", "bookshelf", "altar", "treasure", "campfire", "cauldron", "lantern", "bone pile", "pillar", "coffin", "graveyard", "cemetery", "gravestone", "tombstone", "sarcophagus", "weapon rack"]
+
+[[node]]
+path = "Terrain & scenery/Nature"
+keywords = ["tree", "rock", "boulder", "forest", "swamp", "cave", "cavern", "hill", "river", "log", "stump"]
+
+[[node]]
+path = "Terrain & scenery/Bases"
+keywords = ["base", "basing"]
+
+[[node]]
+path = "Gaming accessories/Storage & organizers"
+keywords = ["storage", "organizer", "organiser", "insert", "card holder", "card drawer", "drawer"]
+
+[[node]]
+path = "Gaming accessories/Dice"
+keywords = ["dice", "dice tower", "dice tray", "dice jail"]
+
+[[node]]
+path = "Gaming accessories/Trackers & tokens"
+keywords = ["initiative tracker", "tracker", "token", "condition ring", "counter"]
+
+[[node]]
+path = "Gaming accessories/Game table & display"
+keywords = ["play tile", "display", "game table"]
+
+[[node]]
+path = "Gaming accessories/Board game upgrades"
+keywords = ["board game", "boardgame", "meeple"]
+
+[[node]]
+path = "Statues & collectibles"
+keywords = ["statue", "figurine", "fan art", "fanart", "collectible"]
+
+[[node]]
+path = "Toys & gadgets"
+keywords = ["toy", "articulated", "flexi", "fidget", "spinner", "rubber band gun", "blaster"]
+
+[[node]]
+path = "Cosplay & props"
+keywords = ["cosplay", "replica", "helmet", "mask", "lightsaber"]
+
+[[node]]
+path = "Home & functional"
+keywords = ["cable clip", "cable", "planter", "vase", "bottle holder", "toothpaste", "door stop", "doorstop", "headphone", "ornament", "lamp", "bonsai", "footrest", "label", "shelf", "hook", "wall mount"]
+
+[[node]]
+path = "Hobby & workshop"
+keywords = ["painting handle", "paint rack", "brush holder", "calibration", "test print"]

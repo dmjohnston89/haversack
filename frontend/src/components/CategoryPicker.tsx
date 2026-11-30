@@ -12,13 +12,34 @@ export function useCategories() {
   })
 }
 
+export interface PickerOption {
+  id: number
+  path: string
+}
+
 /** A search box over the category paths with a tick box for each; chooses several. */
 export default function CategoryPicker({ value, onChange }: { value: number[]; onChange: (ids: number[]) => void }) {
   const cats = useCategories()
+  return <PickerList options={cats.data ?? []} loaded={!!cats.data} failed={cats.isError} value={value} onChange={onChange} />
+}
+
+/** The same picker over a caller-supplied option list (the seed page picks among category proposals). */
+export function PickerList({
+  options,
+  loaded = true,
+  failed = false,
+  value,
+  onChange,
+}: {
+  options: PickerOption[]
+  loaded?: boolean
+  failed?: boolean
+  value: number[]
+  onChange: (ids: number[]) => void
+}) {
   const [text, setText] = useState('')
   const needle = text.trim().toLowerCase()
-  const all = cats.data ?? []
-  const shown = all.filter((c) => c.path.toLowerCase().includes(needle))
+  const shown = options.filter((c) => c.path.toLowerCase().includes(needle))
   const toggle = (id: number) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id])
   return (
     <div className={styles.wrap}>
@@ -37,8 +58,8 @@ export default function CategoryPicker({ value, onChange }: { value: number[]; o
             <span>{c.path}</span>
           </label>
         ))}
-        {cats.isError && <p className="muted">Could not load the categories.</p>}
-        {cats.data && shown.length === 0 && <p className="muted">No categories match.</p>}
+        {failed && <p className="muted">Could not load the categories.</p>}
+        {loaded && shown.length === 0 && <p className="muted">No categories match.</p>}
       </div>
       <span className="muted">{value.length} chosen</span>
     </div>
