@@ -751,6 +751,11 @@ def support_measure_cmd(
     ))
     typer.echo(f"labelled: {twin.labelled:,}  unlabelled: {twin.unlabelled:,}  coverage: {_pct(twin.coverage)}  "
                f"would label: {twin.would_label:,} unlabelled file(s)")
+    op = twin.opposite_pairs
+    typer.echo(f"opposite pairs (a true supported/unsupported pair): predicted {op['predicted']:,}  "
+               f"correct {op['correct']:,}  precision {_pct(op['precision'])}")
+    typer.echo(f"same-label copies: {twin.same_label_copies:,} (same-label copies are files the live rule never touches "
+               "while both are labelled, but which it would mislabel if one copy lost its marker)")
     typer.echo("")
     if geo is None:
         typer.echo("Geometry: skipped (--no-geometry)")
