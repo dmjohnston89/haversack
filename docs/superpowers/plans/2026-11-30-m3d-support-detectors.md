@@ -87,7 +87,7 @@ Algorithm (fixed by the spec): group by `key`. Within a group, the sources are f
   - `test_different_keys_never_match`.
 - [ ] **Step 2: Run** `uv run pytest tests/test_twins.py -q`. Expected: FAIL (module missing).
 - [ ] **Step 3: Implement** `twins.py` with the interfaces above, and add the two builtin rules.
-- [ ] **Step 4: Run** `uv run pytest tests/test_twins.py tests/test_intake_rules.py -q`. Expected: PASS. If a test asserts the builtin rule count, update its number by 2.
+- [ ] **Step 4: Run** `uv run pytest tests/test_twins.py tests/test_intake_tokens.py tests/test_intake_group.py -q`. Expected: PASS. If a test asserts the builtin rule count, update its number by 2.
 - [ ] **Step 5: Commit** with message `feat: twin matching for support state (pure)`.
 
 ### Task 2: Record twin support in grouping
