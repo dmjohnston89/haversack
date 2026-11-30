@@ -605,6 +605,63 @@ def consolidate_status(
         typer.echo(_table(["status", "items", "GB"], [[st, n, _gb(sz)] for st, n, sz in rows]))
 
 
+@inbox_app.command("fill-thumbnails")
+def inbox_fill_thumbnails_cmd(
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Give accepted models without a thumbnail the preview inside one of their 3MF files.
+
+    Only empty thumbnails are filled, only from a 3MF that has a preview; sources are only read.
+    "Undo last" in the inbox reverses it.
+    """
+    import sqlite3
+
+    from sqlalchemy import select
+
+    from haversack.db.models import File, Location, Model, Variant, VariantFile
+    from haversack.intake import actions
+    from haversack.intake.preview3mf import embedded_preview
+    from haversack.sources.locate import file_paths
+    from haversack.sources.readonly import open_ro
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            rows = session.execute(
+                select(Model.id, VariantFile.file_id)
+                .join(Variant, Variant.model_id == Model.id)
+                .join(VariantFile, VariantFile.variant_id == Variant.id)
+                .join(Location, Location.id == VariantFile.location_id)
+                .where(Model.status == "accepted", Model.thumbnail_file_id.is_(None), VariantFile.format == "3mf")
+                .order_by(Model.id, Location.id)
+            ).all()
+            picks: dict[int, int] = {}
+            for model_id, file_id in rows:  # reads sources before taking the write lock
+                if model_id in picks:
+                    continue
+                f = session.get(File, file_id)
+                for path in file_paths(session, cfg, f) if f is not None else ():
+                    try:
+                        with open_ro(path) as fh:
+                            if embedded_preview(fh) is not None:
+                                picks[model_id] = file_id
+                    except OSError:
+                        continue
+                    break
+            session.rollback()
+            if picks:
+                try:
+                    typer.echo(f"Backup: {backup_db(cfg)}")
+                except (OSError, sqlite3.Error) as exc:
+                    _refuse(f"Backup failed, nothing was changed: {type(exc).__name__}: {exc}")
+            _, n = actions.fill_thumbnails(session, picks)
+            session.commit()
+            typer.echo(f"Filled {n} thumbnail(s).")
+    finally:
+        engine.dispose()
+
+
 @inbox_app.command("resuggest")
 def inbox_resuggest_cmd(
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
