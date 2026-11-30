@@ -296,7 +296,7 @@ def test_apply_writes_only_confirmed(env):
     store.edit(env.session, env.row("creator", "creator b").id, status="dropped")
     result = store.apply_confirmed(env.session)
     env.session.commit()
-    assert result == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 0, "linked": 0, "aliases": 0}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
+    assert result == {"categories": {"created": 3, "updated": 0, "keyword_rules": 2}, "creators": {"created": 0, "linked": 0, "aliases": 0}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
     cats = {c.name: c for c in env.session.scalars(select(Category))}
     assert set(cats) == {"Miniatures", "Skeleton", "Behir"}
     assert all(c.source == "seed" for c in cats.values())
@@ -324,14 +324,14 @@ def test_apply_twice_is_idempotent_and_renames(env):
 
     again = store.apply_confirmed(env.session)
     env.session.commit()
-    assert again == {"categories": {"created": 0, "updated": 0}, "creators": {"created": 0, "linked": 1, "aliases": 0}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
+    assert again == {"categories": {"created": 0, "updated": 0, "keyword_rules": 0}, "creators": {"created": 0, "linked": 1, "aliases": 0}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
     assert tuple(env.count(m) for m in (Category, Creator, CreatorAlias, Rule)) == counts
 
     skeleton = env.row("category", SKELETON)
     store.edit(env.session, skeleton.id, name="Skeleton Lord")
     renamed = store.apply_confirmed(env.session)
     env.session.commit()
-    assert renamed["categories"] == {"created": 0, "updated": 1}
+    assert renamed["categories"] == {"created": 0, "updated": 1, "keyword_rules": 0}
     assert env.session.get(Category, skeleton.applied_id).name == "Skeleton Lord"
     assert tuple(env.count(m) for m in (Category, Creator, CreatorAlias, Rule)) == counts
     assert [t["path"] for t in store.category_tree(env.session)][-1] == "Miniatures › Creatures › Undead › Skeleton Lord"
@@ -587,3 +587,52 @@ def test_cli_seed_scan_and_report(env, tmp_path):
     assert result.exit_code == 0, result.output
     for text in ("with_nas_copy", "Monsters", "Minis", "aliases", "Miniatures", "Folders: 12 mapped, 1 unsorted"):
         assert text in result.output
+
+
+def _keyword_rules(env, enabled=True):
+    return [r for r in env.session.scalars(select(Rule).where(
+        Rule.origin == "seed", Rule.kind == "category_keyword", Rule.enabled.is_(enabled)))]
+
+
+def test_keyword_edits(env):
+    env.scan()
+    undead = env.row("category", UNDEAD)
+    assert "mummy" in store.keywords(undead) and undead.status == "proposed"
+    store.edit(env.session, undead.id, add_keyword="bonewalker")
+    store.edit(env.session, undead.id, remove_keyword="mummy")
+    assert undead.status == "confirmed"
+    words = store.keywords(undead)
+    assert "bonewalker" in words and "mummy" not in words
+    with pytest.raises(ValueError):
+        store.edit(env.session, env.row("creator", "creator b").id, add_keyword="x")
+    env.session.commit()
+    env.scan()
+    words = store.keywords(env.row("category", UNDEAD))
+    assert "bonewalker" in words and "mummy" not in words
+    # an untouched row keeps nothing extra, and a reviewed one is not refreshed over the edits
+    assert store.keywords(env.row("category", HEROES)) == list(env.row("category", HEROES).data["keywords"])
+
+
+def test_apply_writes_keyword_rules(env):
+    env.scan()
+    undead = env.row("category", UNDEAD)
+    store.edit(env.session, env.row("category", MINI).id, status="confirmed")
+    store.edit(env.session, env.row("category", CR).id, status="confirmed")
+    store.edit(env.session, undead.id, status="confirmed")
+    result = store.apply_confirmed(env.session)
+    env.session.commit()
+    assert result["categories"]["keyword_rules"] >= 1
+    rules = [r for r in _keyword_rules(env) if r.payload["name"] == f"seed-category-{UNDEAD}"]
+    assert len(rules) == 1
+    assert rules[0].payload["category_id"] == undead.applied_id
+    assert rules[0].payload["keywords"] == store.keywords(undead)
+    store.apply_confirmed(env.session)
+    env.session.commit()
+    assert result and len([r for r in env.session.scalars(select(Rule).where(
+        Rule.kind == "category_keyword", Rule.origin == "seed"))]) == len(_keyword_rules(env))
+    assert store.apply_confirmed(env.session)["categories"]["keyword_rules"] == 0
+    store.edit(env.session, undead.id, status="dropped")
+    store.apply_confirmed(env.session)
+    env.session.commit()
+    assert not [r for r in _keyword_rules(env) if r.payload["name"] == f"seed-category-{UNDEAD}"]
+    assert [r for r in _keyword_rules(env, enabled=False) if r.payload["name"] == f"seed-category-{UNDEAD}"]

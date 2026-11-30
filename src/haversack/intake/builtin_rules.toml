@@ -684,6 +684,11 @@ op = 'category_curated'
 
 [[rule]]
 kind = "normalize"
+name = "category-keyword"
+op = 'category_keyword'
+
+[[rule]]
+kind = "normalize"
 name = "purchased-curated"
 op = 'purchased_curated'
 

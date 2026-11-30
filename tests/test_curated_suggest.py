@@ -307,3 +307,46 @@ def test_merged_seed_creator_hash_matches_target(make_env):
     ids = env.ids()
     behir = env.pending("Behir")["creator"]
     assert (behir.value, behir.rule_id) == ("Creator B", ids["creator_hash_match"])
+
+
+def _keyword_env(make_env, files, confirm=True):
+    env = make_env()
+    if files:
+        make_tree(env.cur, files)
+        scan_root(env.session, env.cfg, "cur")
+        hash_pending(env.session, env.cfg, mode="all")
+        env.session.commit()
+    if confirm:
+        env.confirm("miniatures", CR, f"{CR}/undead")
+        env.apply()
+    env.group()
+    return env
+
+
+def test_keyword_suggestion_for_downloads_candidate(make_env):
+    env = _keyword_env(make_env, {"Downloads/Zombie Horde/zh.stl": 301})
+    s = env.pending("Zombie Horde")["category"]
+    assert s.value == [env.cat_id(f"{CR}/undead")]
+    assert s.rule_id == env.ids()["category_keyword"] and s.confidence == 0.4
+    assert s.explanation.startswith('Category "Undead" from the word "zombie"')
+    env.resuggest(config=None)
+    assert env.category_of("Zombie Horde") == [env.cat_id(f"{CR}/undead")]
+
+
+def test_keyword_never_uses_ancestors(make_env):
+    env = _keyword_env(make_env, {"Downloads/Zombie Release/Dragon Rider/k.stl": 302})
+    assert env.category_of("Dragon Rider") is None
+
+
+def test_keyword_unconfirmed_never_suggests(make_env):
+    env = _keyword_env(make_env, {"Downloads/Zombie Horde/zh.stl": 301}, confirm=False)
+    assert env.category_of("Zombie Horde") is None
+
+
+def test_curated_beats_keyword(make_env):
+    env = make_env()
+    env.confirm_all()
+    env.apply()
+    env.group()
+    s = env.pending("Nothic")["category"]
+    assert s.rule_id == env.ids()["category_curated"]

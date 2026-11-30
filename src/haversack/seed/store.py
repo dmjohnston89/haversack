@@ -273,6 +273,14 @@ def spellings(row: SeedProposal) -> list[str]:
     return list(dict.fromkeys([*data.get("spellings", []), *data.get("extra_spellings", [])]))
 
 
+def keywords(row: SeedProposal) -> list[str]:
+    """A category's keywords: the scanned ones plus the owner's additions, minus removals, without repeats."""
+    data = row.data or {}
+    removed = {k.lower() for k in data.get("removed_keywords", [])}
+    both = [*data.get("keywords", []), *data.get("extra_keywords", [])]
+    return [k for k in dict.fromkeys(both) if k.lower() not in removed]
+
+
 def edit(
     session: Session,
     proposal_id: int,
@@ -283,6 +291,8 @@ def edit(
     parent_id: int | None = ...,  # type: ignore[assignment]  # ... = leave unchanged; None = top level
     merged_into_id: int | None = None,
     add_spelling: str | None = None,
+    add_keyword: str | None = None,
+    remove_keyword: str | None = None,
 ) -> SeedProposal:
     """Apply the owner's edit. Any edit of a `proposed` entry confirms it unless a status is given."""
     row = _get(session, proposal_id)
@@ -326,6 +336,24 @@ def edit(
         data = dict(row.data or {})
         if spelling not in spellings(row):
             data["extra_spellings"] = [*data.get("extra_spellings", []), spelling]
+        row.data = data
+        changed = True
+    if add_keyword is not None or remove_keyword is not None:
+        if row.kind != "category":
+            raise ValueError("only categories have keywords")
+        data = dict(row.data or {})
+        if add_keyword is not None:
+            word = " ".join(add_keyword.split())
+            if not word:
+                raise ValueError("keyword is empty")
+            data["removed_keywords"] = [k for k in data.get("removed_keywords", []) if k.lower() != word.lower()]
+            if word.lower() not in {k.lower() for k in data.get("keywords", [])}:
+                if word.lower() not in {k.lower() for k in data.get("extra_keywords", [])}:
+                    data["extra_keywords"] = [*data.get("extra_keywords", []), word]
+        if remove_keyword is not None:
+            word = " ".join(remove_keyword.split())
+            if word and word.lower() not in {k.lower() for k in data.get("removed_keywords", [])}:
+                data["removed_keywords"] = [*data.get("removed_keywords", []), word]
         row.data = data
         changed = True
     if merged_into_id is not None:
@@ -492,12 +520,41 @@ def _withdraw_aliases(session: Session, claimed: set[tuple[str, int]], names: di
     return aliases, rules
 
 
+def _sync_keyword_rules(session: Session, cats: dict[int, SeedProposal]) -> int:
+    """One enabled seed `category_keyword` Rule per confirmed, placed category that has keywords; every
+    other seed rule of that kind is disabled. Returns how many rules were created or updated."""
+    existing: dict[str, Rule] = {}
+    for rule in session.scalars(select(Rule).where(Rule.kind == "category_keyword", Rule.origin == "seed").order_by(Rule.id)):
+        existing.setdefault((rule.payload or {}).get("name"), rule)
+    wanted: set[str] = set()
+    changed = 0
+    for row in cats.values():
+        words = keywords(row)
+        if row.status != "confirmed" or row.applied_id is None or not words:
+            continue
+        payload = {"name": f"seed-category-{row.key}", "category_id": row.applied_id, "keywords": words}
+        wanted.add(payload["name"])
+        rule = existing.get(payload["name"])
+        if rule is None:
+            session.add(Rule(kind="category_keyword", origin="seed", enabled=True, payload=payload))
+            changed += 1
+        elif rule.payload != payload or not rule.enabled:
+            rule.payload, rule.enabled = payload, True
+            changed += 1
+    for rule in session.scalars(select(Rule).where(
+            Rule.kind == "category_keyword", Rule.origin == "seed", Rule.enabled.is_(True))).all():
+        if (rule.payload or {}).get("name") not in wanted:
+            rule.enabled = False
+    session.flush()
+    return changed
+
+
 def apply_confirmed(session: Session) -> dict:
     """Write confirmed proposals: Category rows (source seed) and Creators with seed aliases and rules.
     Rows written before are updated in place through `applied_id`; nothing is duplicated. Then withdraw
     what no confirmed proposal claims any more (`_withdraw_categories`, `_withdraw_aliases`)."""
     out = {
-        "categories": {"created": 0, "updated": 0},
+        "categories": {"created": 0, "updated": 0, "keyword_rules": 0},
         "creators": {"created": 0, "linked": 0, "aliases": 0},
         "withdrawn": {"categories": 0, "aliases": 0, "rules": 0},
     }
@@ -531,6 +588,7 @@ def apply_confirmed(session: Session) -> dict:
             place(row, frozenset({row.id}))
     session.flush()
     out["withdrawn"]["categories"] = _withdraw_categories(session, cats)
+    out["categories"]["keyword_rules"] = _sync_keyword_rules(session, cats)
 
     creators = {r.id: r for r in session.scalars(
         select(SeedProposal).where(SeedProposal.kind == "creator").order_by(SeedProposal.id))}
