@@ -719,7 +719,7 @@ def support_measure_cmd(
     Reads only; writes report.json and samples.csv under data_dir/support-measure/.
     """
     from haversack.support.measure import (
-        SHIP_PRECISION, ground_truth, measure_geometry, measure_twins, prevalence_pre, sample_geometry,
+        MIN_SHIP_CALLS, SHIP_PRECISION, ground_truth, measure_geometry, measure_twins, prevalence_pre, sample_geometry,
     )
     from haversack.support.report import write_reports
 
@@ -768,6 +768,7 @@ def support_measure_cmd(
         typer.echo(_table(
             ["metric", "test"],
             [["precision_pre", _pct(s["precision_pre"])],
+             [f"precision_pre lower 95% ({s['calls_pre']:,} calls)", _pct(s["precision_pre_lower95"])],
              [f"precision_pre_weighted ({geo.prevalence_pre:.0%} pre)", _pct(s["precision_pre_weighted"])],
              ["recall_pre", _pct(s["recall_pre"])],
              ["precision_unsup", _pct(s["precision_unsup"])],
@@ -781,6 +782,6 @@ def support_measure_cmd(
         typer.echo(f"time per mesh: median {geo.seconds_median:.2f} s, p95 {geo.seconds_p95:.2f} s; "
                    f"peak RSS {geo.peak_rss_mb:,.0f} MB")
         verdict = "yes" if geo.ships else "no"
-        typer.echo(f"Geometry ships: {verdict} (bar: presupported precision >= {SHIP_PRECISION:.0%} raw and reweighted)")
+        typer.echo(f"Geometry ships: {verdict} (bar: presupported precision >= {SHIP_PRECISION:.0%} raw and reweighted, over at least {MIN_SHIP_CALLS} calls)")
     folder = write_reports(cfg, twin, geo, geo.rows if geo is not None else [])
     typer.echo(f"Report: {folder}")

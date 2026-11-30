@@ -212,7 +212,14 @@ def test_measure_geometry_scores_and_skips_unreadable(env):
     assert sum(report.test["confusion"].values()) == report.test_size
     assert report.train_size + report.test_size == 15
     # the synthetic meshes separate cleanly, so the tuned thresholds call every test mesh right
-    assert report.test["precision_pre"] == 1.0 and report.ships is True
+    assert report.test["precision_pre"] == 1.0
+    assert report.test["calls_pre"] < measure_mod.MIN_SHIP_CALLS and report.ships is False  # too few calls to ship
+    # the split keeps each model whole
+    halves: dict[str, set[str]] = {}
+    for r in report.rows:
+        if r["split"]:
+            halves.setdefault(r["split"], set()).add(next(i.model_key for i in items if i.location_id == r["location_id"]))
+    assert not halves["train"] & halves["test"]
     assert report.thresholds == Thresholds()  # ties go to the grid point closest to the defaults
     assert report.seconds_median >= 0 and report.seconds_p95 >= report.seconds_median
     assert report.peak_rss_mb > 0
@@ -259,6 +266,28 @@ def test_measure_geometry_unparseable_file_is_an_unsure_sample(env):
     assert report.sampled == 5 and sum(report.skipped.values()) == 0
     (bad,) = [r for r in report.rows if r["status"] == "unparsed"]
     assert bad["predicted"] == "unsure"
+
+
+def test_measure_geometry_signals_error_is_its_own_status(env, monkeypatch):
+    env.add({f"S{i}/S{i}_Body_Supported.stl": _binary_stl(_supported() + np.float32(i)) for i in range(2)})
+    env.add({f"U{i}/U{i}_Body_Unsupported.stl": _binary_stl(_body() + np.float32(i)) for i in range(2)})
+    env.index()
+    real = measure_mod.compute_signals
+    calls = []
+
+    def flaky(tris):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("pathological mesh")
+        return real(tris)
+
+    monkeypatch.setattr(measure_mod, "compute_signals", flaky)
+    samples = sample_geometry(env.truth(), n=100, seed=1, max_bytes=10**9)
+    report = measure_geometry(env.session, env.cfg, samples, seed=1, prevalence_pre=0.5)
+    assert report.sampled == 4
+    (bad,) = [r for r in report.rows if r["status"] == "signals_error"]
+    assert bad["predicted"] == "unsure" and bad["raft_area_ratio"] is None
+    assert sum(1 for r in report.rows if r["status"] == "ok") == 3
 
 
 def test_measure_geometry_with_nothing_readable_completes(env):
@@ -354,9 +383,35 @@ def test_score_confusion_raw_and_weighted_precision():
     assert scored["precision_unsup"] == pytest.approx(1.0)
     assert scored["coverage"] == pytest.approx(0.99)
     assert measure_mod._ships(scored) is False  # raw precision is under the bar
-    assert measure_mod._ships({**scored, "precision_pre": 0.95}) is True
-    assert measure_mod._ships({**scored, "precision_pre": 0.95, "precision_pre_weighted": 0.89}) is False
-    assert measure_mod._ships({**scored, "precision_pre": None}) is False
+    ok = {**scored, "precision_pre": 0.95, "calls_pre": 50}
+    assert measure_mod._ships(ok) is True
+    assert measure_mod._ships({**ok, "precision_pre_weighted": 0.89}) is False
+    assert measure_mod._ships({**ok, "precision_pre": None}) is False
+    assert measure_mod._ships({**ok, "calls_pre": 49}) is False
+
+
+def _confusion(tp, fp, n_unsup_rest=100):
+    c = {(t, p): 0 for t in measure_mod.LABELS for p in measure_mod.PREDICTIONS}
+    c[("presupported", "presupported")] = tp
+    c[("unsupported", "presupported")] = fp
+    c[("unsupported", "unsupported")] = n_unsup_rest
+    return c
+
+
+def test_ships_needs_enough_presupported_calls():
+    few = measure_mod._score_confusion(_confusion(49, 0), prevalence=0.5)
+    assert few["precision_pre"] == 1.0 and few["calls_pre"] == 49
+    assert measure_mod._ships(few) is False
+    enough = measure_mod._score_confusion(_confusion(50, 0), prevalence=0.5)
+    assert enough["precision_pre_weighted"] >= 0.9
+    assert measure_mod._ships(enough) is True
+
+
+def test_wilson_lower_bound_is_reported():
+    scored = measure_mod._score_confusion(_confusion(45, 5), prevalence=0.5)
+    assert scored["precision_pre"] == pytest.approx(0.9)
+    assert scored["precision_pre_lower95"] == pytest.approx(0.786, abs=0.001)
+    assert measure_mod._score_confusion(_confusion(0, 0), prevalence=0.5)["precision_pre_lower95"] is None
 
 
 LOOSEST = Thresholds(min_raft_area=measure_mod.GRID_RAFT[0], min_struts=measure_mod.GRID_STRUTS[0],

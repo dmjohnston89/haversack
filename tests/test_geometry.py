@@ -1,3 +1,4 @@
+import dataclasses
 import io
 import struct
 
@@ -243,5 +244,5 @@ def test_decide_rules():
 
 def test_constants():
     assert GEOMETRY_EXTS == ("stl",)
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         Thresholds().min_struts = 1  # frozen

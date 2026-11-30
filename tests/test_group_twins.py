@@ -133,6 +133,18 @@ def test_twin_labels_do_not_chain(env):
     assert vf.support_rule_id is None and vf.support_twin_id is None
 
 
+def test_staged_arrival_matches_simultaneous_arrival(env):
+    env.add({SUPPORTED: 100, UNMARKED: 110}).index().group()
+    assert _support(env, UNMARKED) == "unsupported"
+    twin_rule = _rule_id(env, "support-twin")
+    before = (_vf(env, UNMARKED).variant_id, _vf(env, UNMARKED).support_rule_id)
+    assert before[1] == twin_rule
+    later = "Behir/Behir_Body_v2.stl"
+    env.add({later: 130}).index().group()
+    assert _support(env, later) == "unknown"  # two unmarked twins: ambiguous, as if both had arrived at once
+    assert (_vf(env, UNMARKED).variant_id, _vf(env, UNMARKED).support_rule_id) == before
+
+
 def test_accepted_model_add_files_carries_inference(env):
     env.add({SUPPORTED: 100}).index().group()
     (model,) = env.models()
@@ -173,5 +185,5 @@ def test_regroup_is_idempotent(env):
     stats = env.group()
     assert stats.files_grouped == 0
     assert rows() == before
-    assert [vf[2] for vf in before] != [None, None]
+    assert _rule_id(env, "support-twin") in {vf[2] for vf in before}
     assert len(env.session.scalars(select(Model)).all()) == 1

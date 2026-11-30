@@ -159,10 +159,12 @@ def _support_inference(
     file_of: dict[int, int] = {}  # ref -> file id; placed files use -VariantFile.id, members their location id
     for vf, v, loc, info in existing:
         file_of[-vf.id] = vf.file_id
+        by_twin = vf.support_rule_id in twin_rules  # NULL (owner edit, older rows) is a source
+        # a twin-labelled file is neither a source nor a target: it counts as unlabelled, as when all arrived at once
         twins.append(TwinFile(
             ref=-vf.id, file_id=vf.file_id, key=twin_key(info, loc.ext, rules),
-            label=v.support if v.support != "unknown" else None,
-            source=vf.support_rule_id not in twin_rules,  # NULL (owner edit, older rows) is a source
+            label=None if by_twin else (v.support if v.support != "unknown" else None),
+            source=not by_twin,
         ))
     for loc, info in members:
         file_of[loc.id] = loc.file_id

@@ -41,6 +41,7 @@ PREDICTIONS = ("presupported", "unsupported", "unsure")
 SKIP_REASONS = ("missing", "too_large", "unreadable", "not_cached")
 DEFAULT_MAX_BYTES = 300 * 1024**2
 SHIP_PRECISION = 0.90
+MIN_SHIP_CALLS = 50  # presupported calls needed on the test half before the bar means anything
 
 # Threshold grid searched on the train half (the defaults are on it).
 GRID_RAFT = (0.05, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50, 0.60)
@@ -264,7 +265,7 @@ def _readable_path(session: Session, config: Config, loc: Location | None, item:
 
 
 def _measure_one(session, config, item: Labelled, max_bytes: int | None, rss: _Rss) -> tuple[str, Signals | None, float]:
-    """(status, signals, seconds); status is "ok", "unparsed" or a skip reason."""
+    """(status, signals, seconds); status is "ok", "unparsed", "signals_error" or a skip reason."""
     loc = session.get(Location, item.location_id)
     path, reason = _readable_path(session, config, loc, item)
     if path is None:
@@ -280,14 +281,15 @@ def _measure_one(session, config, item: Labelled, max_bytes: int | None, rss: _R
                 return "unparsed", None, time.perf_counter() - started
     except OSError:
         return "unreadable", None, 0.0
+    status = "ok"
     try:
         signals = compute_signals(tris)
     except Exception:  # a pathological mesh is an unsure sample, never an aborted run
-        signals = None
+        signals, status = None, "signals_error"
     finally:
         rss.sample()
         del tris
-    return "ok", signals, time.perf_counter() - started
+    return status, signals, time.perf_counter() - started
 
 
 def _arrays(ms: list[_Measured]):
@@ -356,6 +358,16 @@ def _score(test: list[_Measured], t: Thresholds, prevalence: float) -> dict:
     return _score_confusion(confusion, prevalence)
 
 
+def _wilson_lower(successes: int, n: int, z: float = 1.96) -> float | None:
+    """Lower end of the Wilson 95% interval for a proportion."""
+    if n <= 0:
+        return None
+    p = successes / n
+    centre = p + z * z / (2 * n)
+    margin = z * ((p * (1 - p) + z * z / (4 * n)) / n) ** 0.5
+    return (centre - margin) / (1 + z * z / n)
+
+
 def _score_confusion(confusion: dict[tuple[str, str], int], prevalence: float) -> dict:
     """Test metrics from a (truth, predicted) confusion; weighted precision reweights the classes from
     their share of the test half to `prevalence` (the labelled library's presupported share)."""
@@ -376,6 +388,8 @@ def _score_confusion(confusion: dict[tuple[str, str], int], prevalence: float) -
     covered = sum(v for (_, pred), v in confusion.items() if pred != "unsure")
     return {
         "precision_pre": _ratio(tp, tp + fp),
+        "precision_pre_lower95": _wilson_lower(tp, tp + fp),
+        "calls_pre": tp + fp,
         "precision_pre_weighted": weighted,
         "recall_pre": _ratio(tp, n_pre),
         "precision_unsup": _ratio(tn, tn + fn_unsup),
@@ -385,9 +399,11 @@ def _score_confusion(confusion: dict[tuple[str, str], int], prevalence: float) -
 
 
 def _ships(scored: dict) -> bool:
-    """The ship bar: presupported precision on the test half >= 0.90, raw and reweighted."""
+    """The ship bar: presupported precision on the test half >= 0.90, raw and reweighted, over at least
+    MIN_SHIP_CALLS presupported calls (a handful of right calls proves nothing)."""
     p, pw = scored["precision_pre"], scored["precision_pre_weighted"]
-    return bool(p is not None and pw is not None and p >= SHIP_PRECISION and pw >= SHIP_PRECISION)
+    return bool(p is not None and pw is not None and scored["calls_pre"] >= MIN_SHIP_CALLS
+                and p >= SHIP_PRECISION and pw >= SHIP_PRECISION)
 
 
 def _p95(values: list[float]) -> float:
@@ -424,10 +440,17 @@ def measure_geometry(
         if progress is not None:
             progress(n, len(samples))
 
-    order = list(measured)
-    random.Random(seed).shuffle(order)
-    half = len(order) // 2
-    train, test = order[:half], order[half:]
+    # split by model so no model's parts sit in both halves; a sample with no model key is its own group
+    by_model: dict[object, list[_Measured]] = defaultdict(list)
+    for m in measured:
+        by_model[m.item.model_key or ("", m.item.location_id)].append(m)
+    keys = sorted(by_model, key=repr)
+    random.Random(seed).shuffle(keys)
+    half = len(measured) // 2
+    train: list[_Measured] = []
+    test: list[_Measured] = []
+    for k in keys:
+        (train if len(train) < half else test).extend(by_model[k])
     thresholds, train_score = _tune(train)
     for split, ms in (("train", train), ("test", test)):
         for m in ms:
