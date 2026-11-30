@@ -32,13 +32,36 @@ class CreatorCandidate:
     source: str
 
 
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+_LEAD_NOISE = {"dd", "d&d", "dnd"}
+_TRAIL_NOISE = {"files", "file"}
+_DATE_LED = re.compile(r"^(19|20)\d{2}[-_. ]?(0[1-9]|1[0-2])(?!\d)")
+
+
+def clean_creature_name(display: str, key: str = "") -> str:
+    """Tidy a folder's model name: split camelCase, drop DD/files/number noise, title-case lowercase words.
+
+    Local to the seed proposer (the global normalizer is untouched). Never returns an empty name.
+    """
+    fallback = display.strip() or humanize(key)
+    words = [w for t in re.split(r"[\s_\-]+", display) if t for w in _CAMEL.split(t) if w]
+    if len(words) > 1 and words[0].lower() in _LEAD_NOISE:
+        words = words[1:]
+    if len(words) > 1 and words[-1].lower() in _TRAIL_NOISE:
+        words = words[:-1]
+    if len(words) > 1 and words[-1].isdigit():
+        words = words[:-1]
+    if not words:
+        return fallback
+    return " ".join(w[:1].upper() + w[1:] if w.islower() else w for w in words)
+
+
 def propose_categories(paths: list[str], rules: RuleSet) -> list[CategoryCandidate]:
     analyzer = Analyzer(rules, lambda _id: None)
 
-    def model(raw: str) -> tuple[str, str]:
+    def model(raw: str, clean: bool = True) -> tuple[str, str]:
         seg = analyzer.seg(raw, None, "")
-        # An all-lowercase display ("blue-slaad", "blue_slaad") reads better humanized.
-        name = seg.display if seg.display and seg.display != seg.display.lower() else humanize(seg.key)
+        name = clean_creature_name(seg.display, seg.key) if clean else seg.display or humanize(seg.key)
         return make_key(name), name
 
     split = sorted(p.strip("/").split("/") for p in paths if p.strip("/"))
@@ -61,7 +84,7 @@ def propose_categories(paths: list[str], rules: RuleSet) -> list[CategoryCandida
     for parts in split:
         if len(parts) < 2:
             continue
-        set_key, set_name = model(parts[0])
+        set_key, set_name = model(parts[0], clean=False)
         add(set_key, set_name, "set", None, parts[0])
         if set_key != "monsters" or len(parts) < 3:
             continue
@@ -109,18 +132,21 @@ def propose_creators(paths: list[str], rules: RuleSet, min_folders: int = 2) -> 
             hit(m.group(1), "thumbnail", "/".join(parts))
         for i, seg in enumerate(dirs):
             folder = "/".join(dirs[: i + 1])
-            if i >= 1:
-                parent = "/".join(dirs[:i])
-                dated_children.setdefault(parent, {})[folder] = normalize_segment(seg, rules).date_hint is not None
             if folder in seen_folders:
                 continue
             seen_folders.add(folder)
+            if i >= 1:
+                parent = "/".join(dirs[:i])
+                dated_children.setdefault(parent, {})[folder] = (
+                    normalize_segment(seg, rules).date_hint is not None or bool(_DATE_LED.match(seg)))
             for rx in patterns:
                 pm = rx.match(seg)
                 if pm and pm.groupdict().get("name"):
                     hit(pm.group("name"), "pattern", folder)
                     break
 
+    # release-parent: a folder whose child folders are mostly date-led (>=2 and >=50%) is the creator;
+    # the dated children are the folders counted.
     for parent, kids in dated_children.items():
         dated = [f for f, is_dated in kids.items() if is_dated]
         if len(dated) >= 2 and len(dated) * 2 >= len(kids):

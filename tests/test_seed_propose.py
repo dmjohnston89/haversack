@@ -60,9 +60,18 @@ def test_duplicate_spellings_merge(rules):
 def test_noise_cleaned_name(rules):
     k = by_key(propose_categories(
         ["Monsters/CultistSorcerer_32mm_Supported/c.stl", "Monsters/DD-yochlol-files/y.stl"], rules))
-    # The builtin normalizer strips scale/support tokens but not "DD-" or "-files", so the
-    # second name is recorded as the normalizer actually produces it.
-    assert {c.name for c in k.values() if c.role == "creature"} == {"CultistSorcerer", "DD-yochlol-files"}
+    assert {c.name for c in k.values() if c.role == "creature"} == {"Cultist Sorcerer", "Yochlol"}
+
+
+def test_trailing_number_dropped(rules):
+    k = by_key(propose_categories(["Monsters/chain-devil-01/a.stl"], rules))
+    assert k["monsters/chain devil"].name == "Chain Devil"
+
+
+def test_dd_files_merges_with_plain_name(rules):
+    k = by_key(propose_categories(["Monsters/DD-yochlol-files/a.stl", "Monsters/Yochlol/b.stl"], rules))
+    c = k["monsters/yochlol"]
+    assert c.files == 2 and len(c.folders) == 2
 
 
 def test_other_sets_have_no_children(rules):
@@ -98,5 +107,5 @@ def test_creator_from_thumbnails(rules):
 
 
 def test_creator_from_release_parent(rules):
-    cands = propose_creators(["Studio D/2021-03 - Set/a.stl", "Studio D/2021-04 - Set/b.stl"], rules)
+    cands = propose_creators(["Studio D/2021-03 Set/a.stl", "Studio D/2021-04 Set/b.stl"], rules)
     assert [(c.name, c.source, c.folders) for c in cands] == [("Studio D", "release-parent", 2)]
