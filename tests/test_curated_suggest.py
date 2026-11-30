@@ -265,3 +265,38 @@ def test_undo_skips_links_to_categories_deleted_since(make_env):
     env.session.commit()
     links = env.session.scalars(select(ModelCategory.category_id).where(ModelCategory.model_id == model.id)).all()
     assert links == []
+
+
+def _creator_row(env, key):
+    return env.session.scalars(
+        select(SeedProposal).where(SeedProposal.kind == "creator", SeedProposal.key == key)).one()
+
+
+def test_dropped_seed_creator_stops_hash_matching(make_env):
+    env = make_env(nas={
+        "Creator C - 2021-05 - May/Behir/Behir_Body.stl": BODY,
+        "Creator C - 2021-05 - May/Behir/Behir_Head.stl": HEAD,
+    })
+    env.session.add(SeedProposal(kind="creator", key="creator c", name="Creator C", status="confirmed",
+                                 data={"spellings": ["Creator C"], "source": "pattern"}, edited=True))
+    env.session.commit()
+    env.apply()  # the seed creates Creator C
+    env.group()
+    assert env.pending("Behir")["creator"].value == "Creator C"
+    store.edit(env.session, _creator_row(env, "creator c").id, status="dropped")
+    env.session.commit()
+    env.apply()  # its seed aliases go; the Creator row stays
+    env.resuggest()
+    assert "creator" not in env.pending("Behir")
+
+
+def test_merged_seed_creator_hash_matches_target(make_env):
+    env = make_env()
+    env.apply()
+    store.edit(env.session, _creator_row(env, "creator a").id, merged_into_id=_creator_row(env, "creator b").id)
+    env.session.commit()
+    env.apply()
+    env.group()
+    ids = env.ids()
+    behir = env.pending("Behir")["creator"]
+    assert (behir.value, behir.rule_id) == ("Creator B", ids["creator_hash_match"])

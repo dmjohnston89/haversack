@@ -792,7 +792,7 @@ function TextDialog({
           )}
         </label>
       )}
-      <p className="muted">This overrides the suggestion.</p>
+      <p className="muted">This overrides the suggestion and is kept on later regroups.</p>
     </Dialog>
   )
 }

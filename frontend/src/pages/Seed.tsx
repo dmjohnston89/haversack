@@ -213,6 +213,13 @@ function Row({
           )}
         </div>
       )}
+      {HIDDEN.has(row.status) && (
+        <div className={styles.actions}>
+          <button type="button" disabled={busy} onClick={() => patch(row.id, { status: 'proposed' })}>
+            Restore
+          </button>
+        </div>
+      )}
     </li>
   )
 }

@@ -220,6 +220,18 @@ describe('Seed page', () => {
     expect(patches().every((c) => (c.body as { status: string }).status === 'confirmed')).toBe(true)
   })
 
+  it('restores a dropped or merged row to proposed', async () => {
+    wrap()
+    await screen.findByTestId('cat-Minis')
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Show dropped' }))
+    await userEvent.click(within(screen.getByTestId('cat-Old Thing')).getByRole('button', { name: 'Restore' }))
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/6', body: { status: 'proposed' } })
+    await userEvent.click(within(screen.getByTestId('creator-Creator Z')).getByRole('button', { name: 'Restore' }))
+    await waitFor(() => expect(patches()).toHaveLength(2))
+    expect(patches()[1]).toMatchObject({ path: '/api/seed/proposals/12', body: { status: 'proposed' } })
+  })
+
   it('hides dropped and merged rows until Show dropped is ticked', async () => {
     wrap()
     await screen.findByTestId('cat-Minis')

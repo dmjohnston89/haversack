@@ -264,7 +264,7 @@ function CategoryRow({ d, suggestion, run, busy }: { d: InboxDetail; suggestion?
   const suggested = suggestedIds.map((id) => paths.get(id)).filter((p): p is string => Boolean(p))
   const [chosen, setChosen] = useState<number[]>([])
   const start = () => {
-    setChosen(d.categories.length ? d.categories.map((c) => c.id) : suggestedIds)
+    setChosen(d.categories.length ? d.categories.map((c) => c.id) : suggestedIds.filter((id) => paths.has(id)))
     setEditing(true)
   }
   return (

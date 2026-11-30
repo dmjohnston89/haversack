@@ -21,6 +21,7 @@ KINDS = ("category", "creator")
 STATUSES = ("proposed", "confirmed", "dropped", "merged")
 ROLES = ("set", "group", "creature")
 CATEGORY_FILE_KINDS = ("mesh", "slicer_project", "sliced")
+CREATOR_FILE_KINDS = (*CATEGORY_FILE_KINDS, "image")  # images for product-thumbnail names
 CREATOR_ROOT_KINDS = ("library", "consolidated")
 PATH_SEP = " › "
 _CHUNK = 900
@@ -37,33 +38,40 @@ def _live():
     return (Location.missing.is_(False), Location.is_leftover.is_(False))
 
 
-def _path(loc: Location) -> str:
+def _path(loc) -> str:
+    """A Location's (or a row with its rel_path and member_path) path, archive members under their archive."""
     return loc.rel_path + (f"/{loc.member_path}" if loc.member_path else "")
 
 
-def _curated_locations(session: Session, config: Config, kinds: Iterable[str]) -> list[tuple[Location, str]]:
-    """Live curated Locations of `kinds`, each with its path relative to the curated prefix."""
+def _curated_locations(session: Session, config: Config, kinds: Iterable[str]) -> list[tuple]:
+    """Live curated Locations of `kinds` (as rows of file_id, rel_path, member_path, not full objects),
+    each with its path relative to the curated prefix."""
     cur = config.curated
     if cur is None:
         return []
     root_id = session.scalar(select(SourceRoot.id).where(SourceRoot.name == cur.root))
     if root_id is None:
         return []
-    q = select(Location).where(Location.root_id == root_id, Location.kind.in_(tuple(kinds)), *_live())
+    q = (
+        select(Location.file_id, Location.rel_path, Location.member_path)
+        .where(Location.root_id == root_id, Location.kind.in_(tuple(kinds)), *_live())
+    )
     if cur.prefix:
         q = q.where(Location.rel_path.startswith(cur.prefix + "/", autoescape=True))
     cut = len(cur.prefix) + 1 if cur.prefix else 0
-    return [(loc, _path(loc)[cut:]) for loc in session.scalars(q.order_by(Location.id))]
+    return [(row, _path(row)[cut:]) for row in session.execute(q.order_by(Location.id))]
 
 
 def _creator_paths(session: Session) -> list[str]:
+    """Paths of the live library/consolidated files the creator proposer reads (columns only: this runs in
+    the web process over every such root)."""
     q = (
-        select(Location)
+        select(Location.rel_path, Location.member_path)
         .join(SourceRoot, SourceRoot.id == Location.root_id)
-        .where(SourceRoot.kind.in_(CREATOR_ROOT_KINDS), *_live())
+        .where(SourceRoot.kind.in_(CREATOR_ROOT_KINDS), Location.kind.in_(CREATOR_FILE_KINDS), *_live())
         .order_by(Location.id)
     )
-    return [_path(loc) for loc in session.scalars(q)]
+    return [_path(row) for row in session.execute(q)]
 
 
 # --- scan --------------------------------------------------------------------------------------
@@ -514,12 +522,43 @@ def category_tree(session: Session) -> list[dict]:
 _DASH = re.compile(r"\s+-\s+")
 
 
+def _matched_names(session: Session) -> dict[int, str]:
+    """Creator id -> the creator name a match on it yields. A Creator whose seed proposals (by `applied_id`)
+    are all dropped or merged, with no non-seed alias or enabled non-seed creator_alias rule, is only known
+    through rejected seed entries: a dropped one is left out, a merged one yields its merge target's
+    creator (left out when the target has no Creator). Creators with a confirmed proposal, a non-seed
+    alias or rule, or no seed proposal at all keep their own name."""
+    creators = {c.id: c.name for c in session.scalars(select(Creator).order_by(Creator.id))}
+    rows = {r.id: r for r in session.scalars(select(SeedProposal).where(SeedProposal.kind == "creator"))}
+    by_creator: dict[int, list[SeedProposal]] = {}
+    for r in rows.values():
+        if r.applied_id is not None:
+            by_creator.setdefault(r.applied_id, []).append(r)
+    kept = set(session.scalars(select(CreatorAlias.creator_id).where(CreatorAlias.source != "seed")))
+    ruled = {str((rule.payload or {}).get("creator", "")).lower() for rule in session.scalars(select(Rule).where(
+        Rule.kind == "creator_alias", Rule.origin != "seed", Rule.enabled.is_(True)))}
+    out: dict[int, str] = {}
+    for cid, name in creators.items():
+        own = by_creator.get(cid)
+        if (not own or any(r.status not in ("dropped", "merged") for r in own)
+                or cid in kept or name.lower() in ruled):
+            out[cid] = name
+            continue
+        for r in own:
+            target = _resolve(rows, r) if r.status == "merged" else None
+            if target is not None and target.status == "confirmed" and target.applied_id in creators:
+                out[cid] = creators[target.applied_id]
+                break
+    return out
+
+
 def creator_matcher(session: Session, rules: RuleSet | None = None) -> Callable[[str], str | None]:
     """The creator a folder name names, or None. A folder names a creator when its key, the Patreon-style
     name in it, or its part before the first " - " ("Creator A - 2021-03 - March") matches the name of a
     Creator or an exact or prefix CreatorAlias (every source: seed, correction, manual). Only confirmed
-    creators have rows, so nothing merely proposed ever matches."""
-    names = {c.id: c.name for c in session.scalars(select(Creator).order_by(Creator.id))}
+    creators have rows, so nothing merely proposed ever matches; see `_matched_names` for creators the
+    owner dropped or merged in the seed review."""
+    names = _matched_names(session)
     exact: dict[str, str] = {}
     for name in names.values():
         exact.setdefault(make_key(name), name)

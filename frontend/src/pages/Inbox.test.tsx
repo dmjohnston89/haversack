@@ -409,6 +409,31 @@ describe('Inbox page', () => {
     expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1], field: 'category', value: [6, 5] })
   })
 
+  it('seeds the category editor only with suggested ids that still exist', async () => {
+    detailOverride = {
+      ...detail,
+      suggestions: [
+        ...detail.suggestions,
+        {
+          id: 9,
+          field: 'category',
+          value: [7, 99],
+          confidence: 0.7,
+          rule_id: 80,
+          explanation: 'Folder "Behir" is under curated Monsters (rule normalize/category-curated)',
+          status: 'pending',
+        },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await within(panel).findByText('Monsters › Behir')
+    await userEvent.click(within(panel).getByRole('button', { name: 'Edit Category' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(actionBodies()).toHaveLength(1))
+    expect(actionBodies()[0]).toEqual({ action: 'set_field', ids: [1], field: 'category', value: [7] })
+  })
+
   it('sets a category on the selected rows', async () => {
     wrap(<Inbox />)
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Select Behir' }))
