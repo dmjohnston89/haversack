@@ -251,3 +251,107 @@ class InboxStatsOut(BaseModel):
     files_in_accepted: int
     accept_rate: float | None
     fix_rate: float | None
+
+
+# --- seed (curated import) ---
+
+
+class SeedProposalOut(BaseModel):
+    id: int
+    kind: Literal["category", "creator"]
+    key: str
+    name: str
+    role: str | None
+    parent_id: int | None
+    status: str
+    merged_into_id: int | None
+    applied_id: int | None
+    folders: list[str] | int  # categories: source folders; creators: how many folders named them
+    files: int | None  # categories only
+    spellings: list[str]  # creators only
+    examples: list[str]  # creators only
+    source: str | None
+
+
+class SeedEditIn(BaseModel):
+    """Fields left out are left unchanged; `parent_id: null` moves a category to the top level."""
+
+    name: str | None = None
+    status: Literal["proposed", "confirmed", "dropped", "merged"] | None = None
+    role: Literal["set", "group", "creature"] | None = None
+    parent_id: int | None = None
+    merged_into_id: int | None = None
+    add_spelling: str | None = None
+
+
+class SeedCategoryIn(BaseModel):
+    name: str
+    parent_id: int | None = None
+
+
+class SeedScanCounts(BaseModel):
+    new: int
+    kept: int
+
+
+class SeedScanOut(BaseModel):
+    categories: SeedScanCounts
+    creators: SeedScanCounts
+
+
+class SeedApplyCategories(BaseModel):
+    created: int
+    updated: int
+
+
+class SeedApplyCreators(BaseModel):
+    created: int
+    linked: int
+    aliases: int
+
+
+class SeedApplyOut(BaseModel):
+    categories: SeedApplyCategories
+    creators: SeedApplyCreators
+
+
+class SeedTreeNode(BaseModel):
+    id: int | None  # the Category id, once applied
+    proposal_id: int
+    name: str
+    path: str
+    files: int
+    folders: list[str]
+
+
+class SeedReportCategories(BaseModel):
+    confirmed: int
+    proposed: int
+    by_set: dict[str, dict[str, int]]
+    tree: list[SeedTreeNode]
+
+
+class SeedReportCreator(BaseModel):
+    name: str
+    applied: bool
+    aliases: int
+    source: str | None
+
+
+class SeedReportCreators(BaseModel):
+    confirmed: int
+    aliases: int
+    items: list[SeedReportCreator]
+
+
+class SeedReportFiles(BaseModel):
+    total: int
+    with_nas_copy: int
+    nas_copy_under_creator: int
+    by_set: dict[str, dict[str, int]]
+
+
+class SeedReportOut(BaseModel):
+    categories: SeedReportCategories
+    creators: SeedReportCreators
+    curated_files: SeedReportFiles

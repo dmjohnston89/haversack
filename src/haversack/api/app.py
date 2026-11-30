@@ -15,6 +15,7 @@ from haversack.api.auth import AccessVerifier
 from haversack.api.guards import GuardMiddleware
 from haversack.api.inbox import router as inbox_router
 from haversack.api.routes import router
+from haversack.api.seed import router as seed_router
 from haversack.config import Config, load_config
 from haversack.db.engine import init_db, session_factory
 from haversack.scan.scanner import sync_roots
@@ -70,6 +71,7 @@ def create_app(config: Config, mode: Mode) -> FastAPI:
     app.add_middleware(GuardMiddleware)
     app.include_router(router)
     app.include_router(inbox_router)  # owner only
+    app.include_router(seed_router)  # owner only
 
     dist = _frontend_dist()
     if dist is not None:

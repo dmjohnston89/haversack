@@ -35,6 +35,9 @@ app.add_typer(inbox_app, name="inbox")
 support_app = typer.Typer(help="Support detection commands.", no_args_is_help=True)
 app.add_typer(support_app, name="support")
 
+seed_app = typer.Typer(help="Seed reference data from the curated folder.", no_args_is_help=True)
+app.add_typer(seed_app, name="seed")
+
 
 @app.callback()
 def main() -> None:
@@ -790,3 +793,63 @@ def support_measure_cmd(
         typer.echo(f"Geometry ships: {verdict} (bar: presupported precision >= {SHIP_PRECISION:.0%} raw and reweighted, over at least {MIN_SHIP_CALLS} calls)")
     folder = write_reports(cfg, twin, geo, geo.rows if geo is not None else [])
     typer.echo(f"Report: {folder}")
+
+
+@seed_app.command("scan")
+def seed_scan_cmd(config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml.")) -> None:
+    """Back up the database, then propose categories and creators (keeping the owner's review)."""
+    import sqlite3
+
+    from haversack.seed import store
+
+    cfg = load_config(config)
+    if cfg.curated is None:
+        _refuse("No [curated] section in the config; nothing to scan.")
+    engine = init_db(cfg)
+    try:
+        try:
+            typer.echo(f"Backup: {backup_db(cfg)}")
+        except (OSError, sqlite3.Error) as exc:
+            _refuse(f"Backup failed, nothing was changed: {type(exc).__name__}: {exc}")
+        with session_factory(engine)() as session:
+            counts = store.scan(session, cfg)
+            session.commit()
+    finally:
+        engine.dispose()
+    typer.echo(_table(["proposals", "new", "kept"],
+                      [[kind, c["new"], c["kept"]] for kind, c in counts.items()]))
+
+
+@seed_app.command("report")
+def seed_report_cmd(config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml.")) -> None:
+    """The confirmed category tree, creators and aliases, and curated files with NAS copies."""
+    from haversack.seed import store
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            rep = store.report(session, cfg)
+    finally:
+        engine.dispose()
+    cats, creators, files = rep["categories"], rep["creators"], rep["curated_files"]
+    typer.echo(f"Categories: {cats['confirmed']:,} confirmed, {cats['proposed']:,} proposed")
+    if cats["tree"]:
+        typer.echo(_table(["category", "files", "applied"],
+                          [[t["path"], t["files"], "yes" if t["id"] is not None else "no"] for t in cats["tree"]]))
+    if cats["by_set"]:
+        typer.echo("")
+        typer.echo(_table(["set", "confirmed", "proposed"],
+                          [[k, v["confirmed"], v["proposed"]] for k, v in cats["by_set"].items()]))
+    typer.echo("")
+    typer.echo(f"Creators: {creators['confirmed']:,} confirmed, {creators['aliases']:,} aliases")
+    if creators["items"]:
+        typer.echo(_table(["creator", "aliases", "applied", "source"],
+                          [[c["name"], c["aliases"], "yes" if c["applied"] else "no", c["source"] or "-"]
+                           for c in creators["items"]]))
+    typer.echo("")
+    typer.echo(f"Curated mesh files: {files['total']:,}, with_nas_copy {files['with_nas_copy']:,}, "
+               f"nas_copy_under_creator {files['nas_copy_under_creator']:,}")
+    typer.echo(_table(["set", "files", "with_nas_copy"],
+                      [["(all)", files["total"], files["with_nas_copy"]],
+                       *([k or "(top)", v["total"], v["with_nas_copy"]] for k, v in files["by_set"].items())]))

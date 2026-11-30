@@ -1,0 +1,91 @@
+"""Seed API: owner-only routes and a scan/edit/apply round trip."""
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from haversack.api.app import create_app
+from haversack.api.seed import router as seed_router
+from haversack.db.models import Category
+from test_auth import build, hdr
+from test_seed_store import CURATED, NAS, SeedEnv
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = SeedEnv(tmp_path).add(CURATED, NAS).index()
+    yield e
+    e.close()
+
+
+@pytest.fixture
+def client(env):
+    with TestClient(create_app(env.cfg, "lan"), base_url="http://127.0.0.1") as c:
+        yield c
+
+
+def test_seed_routes_owner_only(tmp_path):
+    viewer = hdr(email="friend@example.com")
+    checked = 0
+    with TestClient(build(tmp_path)) as c:
+        for route in seed_router.routes:
+            assert isinstance(route, APIRoute)
+            path = route.path
+            for name in route.param_convertors:
+                path = path.replace("{" + name + "}", "1")
+            for method in route.methods:
+                assert c.request(method, path, headers=viewer).status_code == 403, path
+                checked += 1
+        assert c.get("/api/seed/proposals", headers=hdr()).status_code == 200  # the owner gets in
+    assert checked == 6
+
+
+def test_seed_cross_site_blocked(client):
+    r = client.post("/api/seed/apply", headers={"Origin": "https://evil.example.com"})
+    assert r.status_code == 403
+
+
+def test_seed_api_scan_edit_apply(client, env):
+    r = client.post("/api/seed/scan")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"categories": {"new": 8, "kept": 0}, "creators": {"new": 3, "kept": 0}}
+
+    cats = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "category"}).json()}
+    assert set(cats) >= {"monsters", "monsters/aberrations/nothic"}
+    nothic = cats["monsters/aberrations/nothic"]
+    assert nothic["folders"] == ["Monsters/Aberrations/Nothic"] and nothic["files"] == 1
+    assert nothic["status"] == "proposed" and nothic["role"] == "creature"
+    creators = client.get("/api/seed/proposals", params={"kind": "creator"}).json()
+    a = next(p for p in creators if p["key"] == "creator a")
+    assert a["spellings"] == ["Creator A"] and a["source"] == "pattern" and len(a["examples"]) == 2
+    assert client.get("/api/seed/proposals", params={"kind": "other"}).status_code == 422
+
+    monsters = cats["monsters"]["id"]
+    r = client.patch(f"/api/seed/proposals/{monsters}", json={"status": "confirmed"})
+    assert r.status_code == 200 and r.json()["status"] == "confirmed"
+    r = client.patch(f"/api/seed/proposals/{nothic['id']}", json={"name": "Nothic Seer", "parent_id": monsters})
+    assert r.status_code == 200
+    assert (r.json()["status"], r.json()["parent_id"]) == ("confirmed", monsters)
+    r = client.patch(f"/api/seed/proposals/{nothic['id']}", json={"parent_id": None})
+    assert r.status_code == 200 and r.json()["parent_id"] is None
+    r = client.patch(f"/api/seed/proposals/{nothic['id']}", json={"parent_id": monsters})
+    assert client.patch(f"/api/seed/proposals/{nothic['id']}", json={"merged_into_id": a["id"]}).status_code == 422
+    assert client.patch("/api/seed/proposals/999999", json={"status": "confirmed"}).status_code == 404
+    assert client.patch(f"/api/seed/proposals/{a['id']}", json={"add_spelling": "CA Minis"}).json()["spellings"] == [
+        "Creator A", "CA Minis"]
+
+    r = client.post("/api/seed/categories", json={"name": "Knights", "parent_id": cats["minis"]["id"]})
+    assert r.status_code == 200 and r.json()["status"] == "confirmed"
+    assert client.post("/api/seed/categories", json={"name": "", "parent_id": None}).status_code == 422
+
+    r = client.post("/api/seed/apply")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 1, "linked": 0, "aliases": 2}}
+    env.session.expire_all()
+    names = {c.name for c in env.session.scalars(select(Category))}
+    assert names == {"Monsters", "Nothic Seer", "Knights"}  # Knights under an unconfirmed set: top level
+
+    rep = client.get("/api/seed/report").json()
+    assert rep["categories"]["confirmed"] == 3 and rep["curated_files"]["with_nas_copy"] == 1
+    assert [t["path"] for t in rep["categories"]["tree"]] == ["Knights", "Monsters", "Monsters › Nothic Seer"]
