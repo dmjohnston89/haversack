@@ -213,3 +213,44 @@ def test_creature_key_never_takes_a_node_key(rules):
     folders, creatures = mapped(["Monsters/Weird/w.stl", "Monsters/Gloop/g.stl"], tax, rules)
     assert set(creatures) == {f"{CREATURES}/gloop"}
     assert folders["Monsters/Weird"].target_key == f"{CREATURES}/weird"
+
+
+def test_letter_variant_folders_are_one_creature(taxonomy, rules):
+    folders, creatures = mapped(
+        ["Monsters/Grave Zombies/A/a.stl", "Monsters/Grave Zombies/B/b.stl", "Monsters/Grave Zombies/C/c.stl"],
+        taxonomy, rules)
+    assert set(creatures) == {f"{CREATURES}/undead/grave zombies"}
+    assert creatures[f"{CREATURES}/undead/grave zombies"].files == 3
+    assert set(folders) == {"Monsters", "Monsters/Grave Zombies"}
+
+
+def test_format_folders_are_one_creature(taxonomy, rules):
+    _, creatures = mapped(["Monsters/Water Weird/obj/a.obj", "Monsters/Water Weird/stl/a.stl"], taxonomy, rules)
+    assert set(creatures) == {f"{CREATURES}/elementals & constructs/water weird"}
+
+
+def test_level_variants_merge_by_base_name(taxonomy, rules):
+    _, creatures = mapped([
+        "Monsters/Elementals/Air_Elemental_LvL1_Stls/a.stl", "Monsters/Elementals/Air_Elemental_LvL2_Stl/a.stl",
+        "Monsters/Elementals/LvL1_Earth_Elemental_Stls/e.stl", "Monsters/Elementals/Earth_Elemental_LvL2_Stls/e.stl",
+    ], taxonomy, rules)
+    fam = f"{CREATURES}/elementals & constructs"
+    assert set(creatures) == {f"{fam}/air elemental", f"{fam}/earth elemental"}
+    assert creatures[f"{fam}/air elemental"].name == "Air Elemental"
+    assert len(creatures[f"{fam}/earth elemental"].folders) == 2
+
+
+def test_pose_folders_sharing_a_first_word_are_one_creature(taxonomy, rules):
+    folders, creatures = mapped([
+        "Monsters/Ropers/734 - Tentacle Rock (Large)/a.stl",
+        "Monsters/Ropers/735 - Tentacle Rock Angry (Large)/b.stl",
+        "Monsters/Ropers/Pre-Supported - 734 - Tentacle Rock (Large)/c.stl",
+    ], taxonomy, rules)
+    assert [c.name for c in creatures.values()] == ["Ropers"]
+    assert next(iter(creatures.values())).parent_key == f"{CREATURES}/monstrosities"
+    assert set(folders) == {"Monsters", "Monsters/Ropers"}
+
+
+def test_distinct_creatures_in_a_habitat_stay_apart(taxonomy, rules):
+    _, creatures = mapped(["Monsters/Bog/Toad/t.stl", "Monsters/Bog/Lizardfolk/l.stl"], taxonomy, rules)
+    assert len(creatures) == 2

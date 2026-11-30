@@ -20,6 +20,7 @@ type Edit = Partial<{
 type Patch = (id: number, body: Edit) => void
 
 const HIDDEN = new Set(['dropped', 'merged'])
+const INDENT = 1.4 // rem per tree level
 const byName = (a: SeedProposal, b: SeedProposal) => a.name.localeCompare(b.name)
 function pathOf(rows: SeedProposal[], id: number): string {
   const byId = new Map(rows.map((r) => [r.id, r]))
@@ -41,10 +42,12 @@ function counts(rows: SeedProposal[]) {
 interface TreeRow {
   row: SeedProposal
   depth: number
+  kids: number
 }
 
-/** Rows in tree order. A row whose parent is not shown sits at the top level. */
-function flatten(rows: SeedProposal[]): TreeRow[] {
+/** Rows in tree order. A row whose parent is not shown sits at the top level; a collapsed row's
+ * children are left out. */
+function flatten(rows: SeedProposal[], collapsed: Set<number> = new Set()): TreeRow[] {
   const ids = new Set(rows.map((r) => r.id))
   const kids = new Map<number | null, SeedProposal[]>()
   for (const r of rows) {
@@ -57,8 +60,8 @@ function flatten(rows: SeedProposal[]): TreeRow[] {
     for (const row of (kids.get(parent) ?? []).sort(byName)) {
       if (seen.has(row.id)) continue
       seen.add(row.id)
-      out.push({ row, depth })
-      walk(row.id, depth + 1)
+      out.push({ row, depth, kids: kids.get(row.id)?.length ?? 0 })
+      if (!collapsed.has(row.id)) walk(row.id, depth + 1)
     }
   }
   walk(null, 0)
@@ -142,9 +145,15 @@ function Row({
   busy,
   folders = [],
   options = [],
+  kids = 0,
+  open = true,
+  onToggle,
 }: {
   row: SeedProposal
   depth: number
+  kids?: number
+  open?: boolean
+  onToggle?: () => void
   all: SeedProposal[]
   patch: Patch
   busy: boolean
@@ -167,9 +176,23 @@ function Row({
       className={`${styles.row} ${HIDDEN.has(row.status) ? styles.gone : ''}`}
       data-testid={`${isCat ? 'cat' : 'creator'}-${row.name}`}
       data-depth={depth}
-      style={{ paddingLeft: `${0.5 + depth * 1.4}rem` }}
+      style={{ paddingLeft: `${0.5 + depth * INDENT}rem`, ['--rails' as string]: `${depth * INDENT}rem` }}
     >
       <div className={styles.main}>
+        {isCat &&
+          (kids > 0 ? (
+            <button
+              type="button"
+              className={styles.twisty}
+              aria-expanded={open}
+              aria-label={`${open ? 'Collapse' : 'Expand'} ${row.name}`}
+              onClick={onToggle}
+            >
+              {open ? '▾' : '▸'}
+            </button>
+          ) : (
+            <span className={styles.twisty} aria-hidden="true" />
+          ))}
         <input
           type="checkbox"
           aria-label={`Confirm ${row.name}`}
@@ -179,6 +202,7 @@ function Row({
         />
         <strong className={styles.name}>{row.name}</strong>
         {isCat && row.role === 'group' && <span className={styles.badge}>group</span>}
+        {isCat && kids > 0 && <span className={`muted ${styles.kids}`}>{`${kids} inside`}</span>}
         {!isCat && row.source && <span className={styles.badge}>{row.source}</span>}
         {row.status === 'dropped' && <span className={styles.badge}>dropped</span>}
         {row.status === 'merged' && <span className={styles.badge}>merged</span>}
@@ -191,6 +215,9 @@ function Row({
           </button>
         )}
       </div>
+      {isCat && depth > 0 && row.parent_id !== null && (
+        <div className={`muted ${styles.trail}`}>{`in ${pathOf(all, row.parent_id)}`}</div>
+      )}
       {isCat && row.keywords.length > 0 && (
         <div className={styles.chips}>
           {row.keywords.map((k) => (
@@ -323,7 +350,17 @@ export default function Seed() {
   const creatorRows = useMemo(() => creators.data ?? [], [creators.data])
   const shownCats = catRows.filter((r) => showDropped || !HIDDEN.has(r.status))
   const shownCreators = creatorRows.filter((r) => showDropped || !HIDDEN.has(r.status)).sort(byName)
+  const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
   const tree = useMemo(() => flatten(shownCats), [shownCats])
+  const visible = useMemo(() => flatten(shownCats, collapsed), [shownCats, collapsed])
+  const toggle = (id: number) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const collapseAll = () => setCollapsed(new Set(tree.filter((t) => t.kids > 0).map((t) => t.row.id)))
   const options = useMemo<PickerOption[]>(
     () =>
       catRows
@@ -421,7 +458,15 @@ export default function Seed() {
       {loadError && <p role="alert">{loadError instanceof Error ? loadError.message : 'Could not load the proposals.'}</p>}
       <div className={styles.columns}>
         <section aria-label="Categories">
-          <h2>{`Categories (${counts(catRows)})`}</h2>
+          <div className={styles.sectionHead}>
+            <h2>{`Categories (${counts(catRows)})`}</h2>
+            <button type="button" onClick={() => setCollapsed(new Set())}>
+              Expand all
+            </button>
+            <button type="button" onClick={collapseAll}>
+              Collapse all
+            </button>
+          </div>
           {unsorted.length > 0 && (
             <div className={styles.unsorted} role="region" aria-label="Unsorted">
               <h3>{`Unsorted (${unsorted.length})`}</h3>
@@ -434,8 +479,20 @@ export default function Seed() {
           )}
           {cats.data && tree.length === 0 && <p className="muted">No categories to show. Try Re-scan.</p>}
           <ul className={styles.list}>
-            {tree.map(({ row, depth }) => (
-              <Row key={row.id} row={row} depth={depth} all={catRows} patch={patch} busy={busy} folders={mappedTo.get(row.id)} options={options} />
+            {visible.map(({ row, depth, kids }) => (
+              <Row
+                key={row.id}
+                row={row}
+                depth={depth}
+                kids={kids}
+                open={!collapsed.has(row.id)}
+                onToggle={() => toggle(row.id)}
+                all={catRows}
+                patch={patch}
+                busy={busy}
+                folders={mappedTo.get(row.id)}
+                options={options}
+              />
             ))}
           </ul>
         </section>
