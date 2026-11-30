@@ -226,6 +226,25 @@ describe('Inbox page', () => {
     expect(await within(panel).findByText('Name from folder "Behir" (rule normalize/name-segment)')).toBeInTheDocument()
   })
 
+  it('shows why a file has its support, only when a rule decided it', async () => {
+    detailOverride = {
+      ...detail,
+      variants: [
+        {
+          ...detail.variants[0],
+          files: [
+            { ...detail.variants[0].files[0], support_rule: 'normalize/support-twin', support_twin: 'X_Supported.stl' },
+          ],
+        },
+        { ...detail.variants[1], files: [{ ...detail.variants[1].files[0], support_rule: null, support_twin: null }] },
+      ],
+    }
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    expect(await within(panel).findByText('twin of X_Supported.stl (rule normalize/support-twin)')).toBeInTheDocument()
+    expect(within(panel).queryAllByText(/twin of/)).toHaveLength(1)
+  })
+
   it('learns a noise segment after previewing how many candidates it affects', async () => {
     wrap(<Inbox />)
     const panel = await screen.findByRole('region', { name: 'Candidate details' })

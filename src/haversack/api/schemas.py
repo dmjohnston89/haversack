@@ -142,6 +142,8 @@ class InboxFileOut(BaseModel):
     part: str | None
     format: str | None
     size: int
+    support_rule: str | None = None  # label of the rule that decided this file's support
+    support_twin: str | None = None  # base name of the twin file that decided it, if any
 
 
 class InboxVariantOut(BaseModel):

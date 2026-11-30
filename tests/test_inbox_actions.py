@@ -643,9 +643,9 @@ def test_set_support_relabels_variant(env):
 
 
 def test_set_support_joins_existing_variant(env):
-    env.add({
+    env.add({  # Leg is no twin of Body: it stays unknown
         "Meld/Presupport/Meld_Body_Supported.stl": 100,
-        "Meld/Meld_Body.stl": 110,
+        "Meld/Meld_Leg.stl": 110,
     }).index().group()
     model = _model(env, "Meld")
     unknown = next(v for v in env.variants(model) if v.support == "unknown")
@@ -694,9 +694,9 @@ def test_set_file_support_moves_only_ticked_files(env):
 
 
 def test_set_file_support_all_files_empties_old_variant(env):
-    env.add({
+    env.add({  # Leg is no twin of Body: it stays unknown
         "Meld/Presupport/Meld_Body_Supported.stl": 100,
-        "Meld/Meld_Body.stl": 110,
+        "Meld/Meld_Leg.stl": 110,
     }).index().group()
     model = _model(env, "Meld")
     unknown = next(v for v in env.variants(model) if v.support == "unknown")
@@ -792,3 +792,29 @@ def test_bucket_overrides_an_earlier_noise_rule_for_the_same_segment(env):
     env.session.commit()
     assert env.session.get(Rule, noise.rule_id).enabled is False
     assert env.session.get(Rule, bucket.rule_id).enabled is True
+
+
+def test_owner_support_edit_clears_recorded_source(env):
+    env.add({
+        "Meld/Presupport/Meld_Body_Supported.stl": 100,
+        "Meld/Meld_Body.stl": 110,
+    }).index().group()
+    model = _model(env, "Meld")
+    body = next(vf for vf in env.vfiles(model) if _path(env, vf) == "Meld/Meld_Body.stl")
+    assert body.support_rule_id is not None and body.support_twin_id is not None  # inferred from its twin
+    actions.set_file_support(env.session, model.id, [body.file_id], "unknown")
+    env.session.commit()
+    env.session.expire_all()
+    body = env.session.get(VariantFile, body.id)
+    assert env.session.get(Variant, body.variant_id).support == "unknown"
+    assert body.support_rule_id is None and body.support_twin_id is None
+    assert _commit(env, actions.undo_last(env.session)) is not None
+    env.session.expire_all()
+    body = env.session.get(VariantFile, body.id)
+    assert body.support_rule_id is not None and body.support_twin_id is not None  # undo restores them
+    actions.set_support(env.session, model.id, body.variant_id, "unknown")
+    env.session.commit()
+    env.session.expire_all()
+    body = env.session.get(VariantFile, body.id)
+    assert env.session.get(Variant, body.variant_id).support == "unknown"
+    assert body.support_rule_id is None and body.support_twin_id is None

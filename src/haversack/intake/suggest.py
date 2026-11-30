@@ -185,6 +185,50 @@ def _display_path(loc: Location) -> str:
     return f"{loc.rel_path}/{loc.member_path}" if loc.member_path else loc.rel_path
 
 
+def infer_print_type(
+    files: list[tuple[str | None, str, str]], rules: RuleSet, ids: dict[str, int],
+    presupported_rule: int | None = None,
+) -> Draft:
+    """The print type a model's files point to: resin evidence, else fdm evidence, else either.
+
+    Each file is (format, support, path text) in the model's file order; the path text is the file's
+    folders and name joined by " / ". `presupported_rule` is cited when presupported files decide it
+    (`compute` passes the first presupported file's support rule); default the print-type-resin rule.
+    """
+    resin: Draft | None = None
+    resin_rank = 99
+    fdm: Draft | None = None  # used only when nothing says resin
+    fdm_rank = 99
+    fdm_words = [e for e in rules.normalize if e.value == "print_type_fdm" and e.regex is not None]
+    for fmt, support, text in files:
+        fmt = (fmt or "").lower()
+        if fmt in PROJECT_EXTS and resin_rank > 0:
+            resin_rank, resin = 0, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
+                                         "Print type resin: Lychee/Chitubox project files present")
+        elif support == "presupported" and resin_rank > 1:
+            resin_rank, resin = 1, Draft("print_type", "resin", RESIN,
+                                         presupported_rule or ids.get("print_type_resin"),
+                                         "Print type resin: presupported files present")
+        elif fmt in RESIN_SLICED_EXTS and resin_rank > 2:
+            resin_rank, resin = 2, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
+                                         f"Print type resin: resin sliced files present (.{fmt})")
+        if resin is None and fdm_rank > 0:
+            if fmt in FDM_EXTS:
+                rank = list(FDM_EXTS).index(fmt)
+                if rank < fdm_rank:
+                    fdm_rank, fdm = rank, Draft("print_type", "fdm", FDM, ids.get("print_type_fdm"),
+                                                f"Print type fdm: {FDM_EXTS[fmt]} (.{fmt})")
+            elif fdm_rank > 2:
+                for e in fdm_words:
+                    m = e.regex.search(text)
+                    if m:
+                        fdm_rank, fdm = 2, Draft("print_type", "fdm", FDM, e.rule_id,
+                                                 f'Print type fdm: "{m.group(0)}" in the path')
+                        break
+    return resin or fdm or Draft("print_type", "either", EITHER, ids.get("print_type_either"),
+                                 "Print type either: no resin-only files present")
+
+
 def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     """The suggestions the model's files support right now (not yet written)."""
     root_part, _, name_key = split_scope_key(model.scope_key or "")
@@ -204,11 +248,9 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
     drafts: list[Draft] = []
     name: Draft | None = None
     folders: dict[tuple, None] = {}  # (root_id, archive_id, folder, recursive) -> thumbnail search places
-    resin: Draft | None = None
-    resin_rank = 99
-    fdm: Draft | None = None  # used only when nothing says resin
-    fdm_rank = 99
-    fdm_words = [e for e in rules.normalize if e.value == "print_type_fdm" and e.regex is not None]
+    print_files: list[tuple[str | None, str, str]] = []  # (format, support, path text) for infer_print_type
+    presupported_rule: int | None = None  # the first presupported file's support rule
+    seen_presupported = False
     project_3mf: Location | None = None  # first 3MF file, for its embedded preview
     for vf, variant, loc in rows:
         # Skip the scope prefix folders exactly as grouping did (the key's root part is "<root>/<prefix>").
@@ -241,30 +283,10 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
         fmt = (vf.format or loc.ext or "").lower()
         if fmt == "3mf" and project_3mf is None and loc.file_id is not None:
             project_3mf = loc
-        if fmt in PROJECT_EXTS and resin_rank > 0:
-            resin_rank, resin = 0, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
-                                         "Print type resin: Lychee/Chitubox project files present")
-        elif variant.support == "presupported" and resin_rank > 1:
-            rule = analyzer.tokens(segs, filename, loc.ext).support_rule or ids.get("print_type_resin")
-            resin_rank, resin = 1, Draft("print_type", "resin", RESIN, rule,
-                                         "Print type resin: presupported files present")
-        elif fmt in RESIN_SLICED_EXTS and resin_rank > 2:
-            resin_rank, resin = 2, Draft("print_type", "resin", RESIN, ids.get("print_type_resin"),
-                                         f"Print type resin: resin sliced files present (.{fmt})")
-        if resin is None and fdm_rank > 0:
-            if fmt in FDM_EXTS:
-                rank = list(FDM_EXTS).index(fmt)
-                if rank < fdm_rank:
-                    fdm_rank, fdm = rank, Draft("print_type", "fdm", FDM, ids.get("print_type_fdm"),
-                                                f"Print type fdm: {FDM_EXTS[fmt]} (.{fmt})")
-            elif fdm_rank > 2:
-                text = " / ".join([*(s.raw for s in segs), filename])
-                for e in fdm_words:
-                    m = e.regex.search(text)
-                    if m:
-                        fdm_rank, fdm = 2, Draft("print_type", "fdm", FDM, e.rule_id,
-                                                 f'Print type fdm: "{m.group(0)}" in the path')
-                        break
+        if variant.support == "presupported" and not seen_presupported:
+            seen_presupported = True
+            presupported_rule = analyzer.tokens(segs, filename, loc.ext).support_rule
+        print_files.append((fmt, variant.support, " / ".join([*(s.raw for s in segs), filename])))
     if name is not None:
         drafts.append(name)
     if facts.creator is not None:
@@ -289,8 +311,7 @@ def compute(session: Session, model: Model, rules: RuleSet) -> list[Draft]:
         if purchased is not None:
             drafts.append(Draft("purchased", True, RELEASE_CONF, ids.get("purchased_release"),
                                 f'Purchased: release "{purchased.title}" is marked purchased'))
-    drafts.append(resin or fdm or Draft("print_type", "either", EITHER, ids.get("print_type_either"),
-                                 "Print type either: no resin-only files present"))
+    drafts.append(infer_print_type(print_files, rules, ids, presupported_rule))
     best = None
     for root_id, archive_id, folder, recursive in folders:
         for loc, f in _image_rows(session, root_id, archive_id, folder, recursive):

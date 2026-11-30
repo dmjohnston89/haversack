@@ -337,6 +337,11 @@
   white-space: nowrap;
 }
 
+.supportWhy {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 .filePath {
   font-size: 0.72rem;
   color: var(--muted);

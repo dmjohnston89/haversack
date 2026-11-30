@@ -370,3 +370,24 @@ def test_creators_list(client):
     got = client.get("/api/inbox/creators").json()
     assert [(c["name"], c["models"]) for c in got] == [("Arc Minis", 1), ("Grimforge Studio", 2)]
     assert all(isinstance(c["id"], int) for c in got)
+
+
+def test_detail_explains_twin_support(tmp_path):
+    e = Env(tmp_path)
+    try:
+        e.add({"Behir/Supported/Behir_Body_Supported.stl": 100, "Behir/Behir_Body.stl": 110}).index().group()
+        with TestClient(create_app(e.cfg, "lan"), base_url="http://127.0.0.1") as c:
+            (item,) = c.get("/api/inbox").json()["items"]
+            files = {
+                f["path"].rsplit("/", 1)[-1]: f
+                for v in c.get(f"/api/inbox/{item['id']}").json()["variants"]
+                for f in v["files"]
+            }
+        unmarked = files["Behir_Body.stl"]
+        assert unmarked["support_rule"].endswith("support-twin")
+        assert unmarked["support_twin"] == "Behir_Body_Supported.stl"
+        marked = files["Behir_Body_Supported.stl"]
+        assert marked["support_rule"] is not None and marked["support_twin"] is None
+    finally:
+        e.session.close()
+        e.engine.dispose()

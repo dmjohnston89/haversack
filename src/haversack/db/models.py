@@ -252,6 +252,9 @@ class VariantFile(Base):
     part: Mapped[str | None] = mapped_column(String)
     format: Mapped[str | None] = mapped_column(String)
     location_id: Mapped[int | None] = mapped_column(ForeignKey("location.id"))
+    # What decided the file's support: a name-token or twin rule; NULL for an owner edit or older rows.
+    support_rule_id: Mapped[int | None] = mapped_column(ForeignKey("rule.id"))
+    support_twin_id: Mapped[int | None] = mapped_column(Integer)  # the twin's file_id, when a twin rule decided
 
     __table_args__ = (
         Index("uq_variant_file_variant_file", variant_id, file_id, unique=True),

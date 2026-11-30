@@ -227,6 +227,7 @@ WRITER_ALLOWLIST = {
     "reference/compare.py",  # reference copy into data_dir
     "db/engine.py",  # creates data_dir and the database file
     "db/backup.py",  # online database backups under data_dir/backups
+    "support/report.py",  # measurement reports under data_dir/support-measure
 }
 
 
