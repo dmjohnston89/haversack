@@ -118,6 +118,27 @@ def test_ground_truth_labels_from_paths(env):
     assert ogre.key == by["Ogre_Body_Unsupported.stl"].key
 
 
+def test_ground_truth_includes_unhashed_locations_with_negative_identities(env):
+    env.add({
+        "Ogre/Ogre_Body_Supported.stl": 100,
+        "Ogre/Ogre_Body_Unsupported.stl": 110,
+        "Troll/Troll_Body_Supported.stl": 120,
+    }).index()
+    unhashed = env.session.scalars(
+        select(Location).where(Location.rel_path.in_(["Ogre/Ogre_Body_Supported.stl", "Ogre/Ogre_Body_Unsupported.stl"]))
+    ).all()
+    for loc in unhashed:
+        loc.file_id = None
+    env.session.flush()
+    by = _by_name(env.truth(), env.session)
+    assert set(by) == {"Ogre_Body_Supported.stl", "Ogre_Body_Unsupported.stl", "Troll_Body_Supported.stl"}
+    a, b = by["Ogre_Body_Supported.stl"], by["Ogre_Body_Unsupported.stl"]
+    assert a.file_id == -a.location_id < 0 and b.file_id == -b.location_id < 0
+    assert a.file_id != b.file_id
+    assert by["Troll_Body_Supported.stl"].file_id > 0
+    assert a.size == 100 and a.label == "presupported" and b.label == "unsupported"
+
+
 # ---------- twins ----------
 
 def test_measure_twins_counts_correct_and_wrong(env):
@@ -140,6 +161,9 @@ def test_measure_twins_counts_correct_and_wrong(env):
     assert mirror["precision"] == pytest.approx(1.0)
     assert report.coverage == pytest.approx(4 / 5)
     assert report.would_label == 1
+    # A is a true supported/unsupported pair, B is two copies carrying the same label, C predicts nothing
+    assert report.opposite_pairs == {"predicted": 2, "correct": 2, "precision": pytest.approx(1.0)}
+    assert report.same_label_copies == 2
 
 
 def test_measure_twins_empty_rule_has_no_precision():
@@ -226,6 +250,22 @@ def test_measure_geometry_scores_and_skips_unreadable(env):
     rows = {r["location_id"]: r for r in report.rows}
     assert len(rows) == 16
     assert sum(1 for r in rows.values() if r["status"] == "missing") == 1
+
+
+def test_measure_geometry_reads_an_unhashed_labelled_stl(env):
+    items = _geometry_env(env, n=3)
+    loc = env.session.scalars(select(Location).where(Location.rel_path == "S1/S1_Body_Supported.stl")).one()
+    loc.file_id = None
+    env.session.flush()
+    items = env.truth()
+    (unhashed,) = [it for it in items if it.location_id == loc.id]
+    assert unhashed.file_id < 0
+    samples = sample_geometry(items, n=100, seed=1, max_bytes=300 * 1024**2)
+    assert unhashed in samples and len(samples) == 6
+    report = measure_geometry(env.session, env.cfg, samples, seed=1, prevalence_pre=0.5)
+    assert sum(report.skipped.values()) == 0 and report.sampled == 6
+    (row,) = [r for r in report.rows if r["location_id"] == loc.id]
+    assert row["status"] == "ok" and row["raft_area_ratio"] is not None
 
 
 def test_measure_geometry_counts_unreadable_not_cached_and_too_large(env, monkeypatch):

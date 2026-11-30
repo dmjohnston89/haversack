@@ -53,7 +53,7 @@ GRID_LOW = (0.05, 0.10, 0.15, 0.20, 0.30, 0.40)
 @dataclass
 class Labelled:
     location_id: int
-    file_id: int
+    file_id: int  # the File id; -location_id for a Location that was never hashed (never collides with a File id)
     model_key: str  # "" when the path leaves no usable model name (such a file is never grouped)
     key: TwinKey
     label: str | None  # presupported | unsupported | None
@@ -62,13 +62,13 @@ class Labelled:
 
 
 def ground_truth(session: Session, config: Config) -> list[Labelled]:
-    """Every live, hashed mesh Location outside import roots and leftover areas, labelled by its path."""
+    """Every live mesh Location (hashed or not) outside import roots and leftover areas, labelled by its path."""
     rules = active_rules(session)
     roots = {r.id: r.name for r in session.scalars(select(SourceRoot).where(SourceRoot.kind != "import"))}
     locs = session.scalars(
         select(Location)
         .where(Location.root_id.in_(roots), Location.kind == "mesh", Location.missing.is_(False),
-               Location.is_leftover.is_(False), Location.file_id.is_not(None))
+               Location.is_leftover.is_(False))
         .order_by(Location.id)
     ).all()
     archives: dict[int, Location | None] = {}
@@ -86,7 +86,7 @@ def ground_truth(session: Session, config: Config) -> list[Labelled]:
         info = analyzer.analyze(loc)
         support = info.tokens.support
         out.append(Labelled(
-            location_id=loc.id, file_id=loc.file_id,
+            location_id=loc.id, file_id=loc.file_id if loc.file_id is not None else -loc.id,
             model_key=info.scope_key(roots[loc.root_id]) if info.name_key else "",
             key=twin_key(info, loc.ext, rules), label=support if support in LABELS else None,
             ext=loc.ext.lower(), size=loc.size,
@@ -110,6 +110,9 @@ class TwinReport:
     per_rule: dict[str, dict]  # op -> {predicted, correct, precision}
     coverage: float  # predicted / labelled
     would_label: int  # unlabelled files the live rule would label
+    # predictions whose agreeing sources carry the opposite label to the hidden file's own: {predicted, correct, precision}
+    opposite_pairs: dict = field(default_factory=lambda: {"predicted": 0, "correct": 0, "precision": None})
+    same_label_copies: int = 0  # predictions whose sources carry the same label as the hidden file (copies)
 
 
 def _ratio(a: int, b: int) -> float | None:
@@ -124,6 +127,7 @@ def measure_twins(items: list[Labelled]) -> TwinReport:
     predicted: Counter[str] = Counter()
     correct: Counter[str] = Counter()
     would_label = 0
+    opposite = same = opposite_correct = 0
     for group in groups.values():
         files = [TwinFile(ref=it.location_id, file_id=it.file_id, key=it.key, label=it.label, source=True)
                  for it in group]
@@ -138,12 +142,20 @@ def measure_twins(items: list[Labelled]) -> TwinReport:
                 continue
             predicted[hit.rule] += 1
             correct[hit.rule] += hit.support == it.label
+            source_label = "unsupported" if hit.support == "presupported" else "presupported"
+            if source_label != it.label:
+                opposite += 1
+                opposite_correct += hit.support == it.label
+            else:
+                same += 1
     labelled = sum(1 for it in items if it.label is not None)
     per_rule = {op: {"predicted": predicted[op], "correct": correct[op], "precision": _ratio(correct[op], predicted[op])}
                 for op in TWIN_OPS}
     return TwinReport(
         labelled=labelled, unlabelled=len(items) - labelled, per_rule=per_rule,
         coverage=(sum(predicted.values()) / labelled) if labelled else 0.0, would_label=would_label,
+        opposite_pairs={"predicted": opposite, "correct": opposite_correct, "precision": _ratio(opposite_correct, opposite)},
+        same_label_copies=same,
     )
 
 
@@ -258,7 +270,7 @@ def _readable_path(session: Session, config: Config, loc: Location | None, item:
         path = location_path(session, config, loc)
         if path is not None:
             return path, None
-    f = session.get(File, item.file_id)
+    f = session.get(File, item.file_id) if item.file_id > 0 else None  # an unhashed sample has only its own Location
     for path in file_paths(session, config, f) if f is not None else ():
         return path, None
     return None, "not_cached" if loc is not None and loc.member_path is not None else "missing"
@@ -428,7 +440,7 @@ def measure_geometry(
     for n, item in enumerate(samples, 1):
         status, signals, secs = _measure_one(session, config, item, max_bytes, rss)
         loc = session.get(Location, item.location_id)
-        row = {"location_id": item.location_id, "file_id": item.file_id, "path": _path_text(loc), "size": item.size,
+        row = {"location_id": item.location_id, "file_id": item.file_id if item.file_id > 0 else None, "path": _path_text(loc), "size": item.size,
                "truth": item.label, "status": status, "split": "", "predicted": "", "seconds": round(secs, 4),
                **{k: (getattr(signals, k) if signals is not None else None) for k in Signals.__dataclass_fields__}}
         rows.append(row)
