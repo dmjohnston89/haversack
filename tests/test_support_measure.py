@@ -330,3 +330,84 @@ def test_config_geometry_flag_defaults_false_and_parses(tmp_path, monkeypatch):
     p.write_text('geometry_support_detection = "yes"\n')
     with pytest.raises(ValueError):
         load_config(p)
+
+
+# ---------- scoring, tuning and memory internals (fix round 1) ----------
+
+def _measured(label, raft, struts, fill, low, i=0):
+    sig = measure_mod.Signals(raft_area_ratio=raft, low_tri_share=low, strut_count=struts, strut_fill=fill,
+                              height_mm=20.0)
+    return measure_mod._Measured(_item(i, label), sig, {})
+
+
+def test_score_confusion_raw_and_weighted_precision():
+    # test half: 10 presupported, 90 unsupported; 9 true and 9 false presupported calls
+    confusion = {(t, p): 0 for t in measure_mod.LABELS for p in measure_mod.PREDICTIONS}
+    confusion[("presupported", "presupported")] = 9
+    confusion[("presupported", "unsure")] = 1
+    confusion[("unsupported", "presupported")] = 9
+    confusion[("unsupported", "unsupported")] = 81
+    scored = measure_mod._score_confusion(confusion, prevalence=0.5)
+    assert scored["precision_pre"] == pytest.approx(0.5)
+    assert scored["precision_pre_weighted"] == pytest.approx(0.9)
+    assert scored["recall_pre"] == pytest.approx(0.9)
+    assert scored["precision_unsup"] == pytest.approx(1.0)
+    assert scored["coverage"] == pytest.approx(0.99)
+    assert measure_mod._ships(scored) is False  # raw precision is under the bar
+    assert measure_mod._ships({**scored, "precision_pre": 0.95}) is True
+    assert measure_mod._ships({**scored, "precision_pre": 0.95, "precision_pre_weighted": 0.89}) is False
+    assert measure_mod._ships({**scored, "precision_pre": None}) is False
+
+
+LOOSEST = Thresholds(min_raft_area=measure_mod.GRID_RAFT[0], min_struts=measure_mod.GRID_STRUTS[0],
+                     max_strut_fill=measure_mod.GRID_FILL[-1], min_low_share=measure_mod.GRID_LOW[0])
+
+
+def test_tune_rejects_points_under_the_presupported_precision_bar():
+    train = [_measured("presupported", 0.5, 10, 0.2, 0.3, i) for i in range(5)]
+    train += [_measured("unsupported", 0.1, 3, 0.5, 0.1, 10 + i) for i in range(5)]  # weak: pre only when loose
+    train += [_measured("unsupported", 0.0, 1, 0.05, 0.1, 20 + i) for i in range(5)]  # bare
+    arrays = measure_mod._arrays(train)
+    pre, _ = measure_mod._predict(arrays, LOOSEST)
+    assert int(pre.sum()) == 10  # the loosest point calls the weak ones presupported: precision 0.5
+    t, score = measure_mod._tune(train)
+    assert t != LOOSEST
+    pre, _ = measure_mod._predict(arrays, t)
+    assert pre[:5].all() and not pre[5:].any()
+    assert score["precision_pre"] >= 0.9
+
+
+def test_tune_rejects_points_with_wrong_unsupported_calls():
+    train = [_measured("presupported", 0.5, 10, 0.2, 0.3, i) for i in range(5)]
+    train += [_measured("presupported", 0.1, 1, 0.05, 0.3, 10 + i) for i in range(5)]  # odd: no clear raft
+    train += [_measured("unsupported", 0.0, 1, 0.05, 0.1, 20 + i) for i in range(5)]
+    arrays = measure_mod._arrays(train)
+    bad = Thresholds(min_raft_area=0.5, min_struts=6.0, max_strut_fill=0.3, min_low_share=0.15)
+    pre, unsup = measure_mod._predict(arrays, bad)
+    assert pre[:5].all() and unsup[5:10].all()  # full coverage, but half the unsupported calls are wrong
+    t, score = measure_mod._tune(train)
+    pre, unsup = measure_mod._predict(arrays, t)
+    assert not unsup[5:10].any()
+    assert score["precision_unsup"] >= 0.9 and score["coverage"] == pytest.approx(10 / 15)
+
+
+def test_rss_peak_takes_the_os_high_water_mark(monkeypatch):
+    class FakeUsage:
+        ru_maxrss = 4 * 1024**2  # KiB on Linux: 4 GiB
+
+    class FakeResource:
+        RUSAGE_SELF = 0
+
+        @staticmethod
+        def getrusage(_who):
+            return FakeUsage
+
+    monkeypatch.setattr(measure_mod, "resource", FakeResource)
+    monkeypatch.setattr(measure_mod.sys, "platform", "linux")
+    rss = measure_mod._Rss()
+    rss.sample()
+    assert rss.peak >= 4 * 1024**3
+    monkeypatch.setattr(measure_mod, "resource", None)
+    rss = measure_mod._Rss()
+    rss.sample()
+    assert 0 < rss.peak < 4 * 1024**3

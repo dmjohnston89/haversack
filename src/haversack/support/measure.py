@@ -10,6 +10,7 @@ import itertools
 import os
 import random
 import statistics
+import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -28,6 +29,11 @@ from haversack.intake.twins import TwinFile, TwinKey, infer_twin_support, twin_k
 from haversack.sources.locate import file_paths, location_path
 from haversack.sources.readonly import fs_path, is_junk, open_ro
 from haversack.support.geometry import GEOMETRY_EXTS, Signals, Thresholds, compute_signals, decide, read_stl
+
+try:  # POSIX only; the NAS run is on Linux
+    import resource
+except ImportError:  # Windows
+    resource = None
 
 TWIN_OPS = ("support_twin", "support_twin_mirror")
 LABELS = ("presupported", "unsupported")
@@ -213,8 +219,30 @@ class _Rss:
         self.peak = 0
 
     def sample(self) -> None:
+        """Raise `peak` to the highest of: current RSS, Windows' peak working set, the OS high-water mark."""
         info = self.proc.memory_info()
-        self.peak = max(self.peak, info.rss, getattr(info, "peak_wset", 0))
+        self.peak = max(self.peak, info.rss, getattr(info, "peak_wset", 0), _os_peak_rss())
+
+
+def _os_peak_rss() -> int:
+    """The process's peak RSS in bytes as the OS records it (getrusage, /proc VmHWM); 0 when unavailable."""
+    peak = 0
+    if resource is not None:
+        try:
+            maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            peak = maxrss if sys.platform == "darwin" else maxrss * 1024  # bytes on macOS, KiB on Linux
+        except (OSError, ValueError):
+            pass
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/status", encoding="ascii", errors="replace") as fh:
+                for line in fh:
+                    if line.startswith("VmHWM:"):
+                        peak = max(peak, int(line.split()[1]) * 1024)
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+    return peak
 
 
 def _path_text(loc: Location | None) -> str:
@@ -284,13 +312,16 @@ def _distance(a: Thresholds, b: Thresholds) -> float:
 
 
 def _tune(train: list[_Measured]) -> tuple[Thresholds, dict]:
-    """Thresholds with the best train coverage whose presupported precision is >= the ship bar.
+    """Thresholds with the best train coverage whose presupported precision is >= the ship bar and,
+    when the point makes unsupported calls, whose unsupported precision is >= the bar too (so coverage
+    is never bought with wrong unsupported labels).
 
     Ties go to higher precision, then to the grid point closest to the defaults (so a small or easy
     train half does not pick the loosest thresholds); with no qualifying grid point the defaults stand.
     """
     best: tuple | None = None
     best_t = Thresholds()
+    best_unsup: float | None = None
     if train:
         arrays = _arrays(train)
         truth_pre = arrays[5]
@@ -305,17 +336,30 @@ def _tune(train: list[_Measured]) -> tuple[Thresholds, dict]:
             precision = int((pre & truth_pre).sum()) / calls
             if precision < SHIP_PRECISION:
                 continue
+            unsup_calls = int(unsup.sum())
+            unsup_precision = int((unsup & ~truth_pre).sum()) / unsup_calls if unsup_calls else None
+            if unsup_precision is not None and unsup_precision < SHIP_PRECISION:
+                continue
             coverage = int((pre | unsup).sum()) / n
             score = (coverage, precision, -_distance(t, default))
             if best is None or score > best:
-                best, best_t = score, t
-    return best_t, ({"coverage": best[0], "precision_pre": best[1]} if best else {})
+                best, best_t, best_unsup = score, t, unsup_precision
+    if best is None:
+        return best_t, {}
+    return best_t, {"coverage": best[0], "precision_pre": best[1], "precision_unsup": best_unsup}
 
 
 def _score(test: list[_Measured], t: Thresholds, prevalence: float) -> dict:
     confusion = {(truth, pred): 0 for truth in LABELS for pred in PREDICTIONS}
     for m in test:
         confusion[(m.item.label, decide(m.signals, t))] += 1
+    return _score_confusion(confusion, prevalence)
+
+
+def _score_confusion(confusion: dict[tuple[str, str], int], prevalence: float) -> dict:
+    """Test metrics from a (truth, predicted) confusion; weighted precision reweights the classes from
+    their share of the test half to `prevalence` (the labelled library's presupported share)."""
+    total = sum(confusion.values())
     tp = confusion[("presupported", "presupported")]
     fp = confusion[("unsupported", "presupported")]
     n_pre = sum(confusion[("presupported", p)] for p in PREDICTIONS)
@@ -325,8 +369,8 @@ def _score(test: list[_Measured], t: Thresholds, prevalence: float) -> dict:
     weighted = None
     if tp + fp:
         # reweight each class from its share of the test half to its share of the labelled library
-        w_pre = prevalence / (n_pre / len(test)) if n_pre else 0.0
-        w_unsup = (1 - prevalence) / (n_unsup / len(test)) if n_unsup else 0.0
+        w_pre = prevalence / (n_pre / total) if n_pre else 0.0
+        w_unsup = (1 - prevalence) / (n_unsup / total) if n_unsup else 0.0
         denom = tp * w_pre + fp * w_unsup
         weighted = tp * w_pre / denom if denom else None
     covered = sum(v for (_, pred), v in confusion.items() if pred != "unsure")
@@ -335,9 +379,15 @@ def _score(test: list[_Measured], t: Thresholds, prevalence: float) -> dict:
         "precision_pre_weighted": weighted,
         "recall_pre": _ratio(tp, n_pre),
         "precision_unsup": _ratio(tn, tn + fn_unsup),
-        "coverage": covered / len(test) if test else 0.0,
+        "coverage": covered / total if total else 0.0,
         "confusion": confusion,
     }
+
+
+def _ships(scored: dict) -> bool:
+    """The ship bar: presupported precision on the test half >= 0.90, raw and reweighted."""
+    p, pw = scored["precision_pre"], scored["precision_pre_weighted"]
+    return bool(p is not None and pw is not None and p >= SHIP_PRECISION and pw >= SHIP_PRECISION)
 
 
 def _p95(values: list[float]) -> float:
@@ -384,12 +434,11 @@ def measure_geometry(
             m.row["split"] = split
             m.row["predicted"] = decide(m.signals, thresholds)
     scored = _score(test, thresholds, prevalence_pre)
-    p, pw = scored["precision_pre"], scored["precision_pre_weighted"]
     return GeometryReport(
         sampled=len(measured), skipped=skipped, thresholds=thresholds, test=scored,
         seconds_median=statistics.median(seconds) if seconds else 0.0, seconds_p95=_p95(seconds),
         peak_rss_mb=rss.peak / 1024**2,
-        ships=bool(p is not None and pw is not None and p >= SHIP_PRECISION and pw >= SHIP_PRECISION),
+        ships=_ships(scored),
         requested=getattr(samples, "requested", len(samples)),
         per_class={label: sum(1 for m in measured if m.item.label == label) for label in LABELS},
         short=dict(getattr(samples, "short", {})), prevalence_pre=prevalence_pre,
