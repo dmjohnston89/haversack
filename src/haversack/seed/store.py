@@ -3,7 +3,8 @@
 Only `apply_confirmed` writes Category / Creator / CreatorAlias / Rule rows, and only for confirmed proposals.
 """
 
-from collections.abc import Iterable
+import re
+from collections.abc import Callable, Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,7 +14,7 @@ from haversack.db.models import (
     Category, Creator, CreatorAlias, Location, ModelCategory, Rule, SeedProposal, SourceRoot,
 )
 from haversack.intake.normalize import make_key
-from haversack.intake.rules import active_rules
+from haversack.intake.rules import RuleSet, active_rules
 from haversack.seed.propose import propose_categories, propose_creators
 
 KINDS = ("category", "creator")
@@ -510,28 +511,76 @@ def category_tree(session: Session) -> list[dict]:
     return sorted(out, key=lambda t: (t["path"].lower(), t["proposal_id"]))
 
 
-def _alias_matcher(session: Session):
-    """A test for whether a folder name names a creator: its key, or a Patreon-style name in it, matches
-    the name of any Creator or any exact or prefix CreatorAlias (every source: seed, correction, manual)."""
-    exact = {make_key(n) for n in session.scalars(select(Creator.name))}
-    prefix: set[str] = set()
-    for pattern, ptype in session.execute(select(CreatorAlias.pattern, CreatorAlias.pattern_type)):
-        (prefix if ptype == "prefix" else exact if ptype == "exact" else set()).add(make_key(pattern))
-    patterns = [e.regex for e in active_rules(session).normalize if e.value == "creator_pattern" and e.regex]
-    cache: dict[str, bool] = {}
+_DASH = re.compile(r"\s+-\s+")
 
-    def hit(segment: str) -> bool:
+
+def creator_matcher(session: Session, rules: RuleSet | None = None) -> Callable[[str], str | None]:
+    """The creator a folder name names, or None. A folder names a creator when its key, the Patreon-style
+    name in it, or its part before the first " - " ("Creator A - 2021-03 - March") matches the name of a
+    Creator or an exact or prefix CreatorAlias (every source: seed, correction, manual). Only confirmed
+    creators have rows, so nothing merely proposed ever matches."""
+    names = {c.id: c.name for c in session.scalars(select(Creator).order_by(Creator.id))}
+    exact: dict[str, str] = {}
+    for name in names.values():
+        exact.setdefault(make_key(name), name)
+    prefix: dict[str, str] = {}
+    for pattern, ptype, cid in session.execute(
+            select(CreatorAlias.pattern, CreatorAlias.pattern_type, CreatorAlias.creator_id).order_by(CreatorAlias.id)):
+        if cid in names and ptype in ("exact", "prefix"):
+            (prefix if ptype == "prefix" else exact).setdefault(make_key(pattern), names[cid])
+    rules = rules if rules is not None else active_rules(session)
+    patterns = [e.regex for e in rules.normalize if e.value == "creator_pattern" and e.regex]
+    cache: dict[str, str | None] = {}
+
+    def match(segment: str) -> str | None:
         if segment not in cache:
-            keys = {make_key(segment)}
+            keys = [make_key(segment), make_key(_DASH.split(segment.strip(), 1)[0])]
             for rx in patterns:
                 m = rx.search(segment)
                 if m and m.groupdict().get("name"):
-                    keys.add(make_key(m.group("name")))
-            cache[segment] = any(
-                k in exact or any(k == p or k.startswith(p + " ") for p in prefix) for k in keys if k)
+                    keys.append(make_key(m.group("name")))
+            found = next((exact[k] for k in keys if k and k in exact), None)
+            if found is None:
+                hits = [(len(p), p) for k in keys if k for p in prefix if k == p or k.startswith(p + " ")]
+                found = prefix[max(hits)[1]] if hits else None
+            cache[segment] = found
         return cache[segment]
 
-    return hit
+    return match
+
+
+def _alias_matcher(session: Session) -> Callable[[str], bool]:
+    """Whether a folder name names a creator (see `creator_matcher`)."""
+    match = creator_matcher(session)
+    return lambda segment: match(segment) is not None
+
+
+def category_for_path(session: Session, curated_rel_path: str) -> int | None:
+    """The Category id for a path relative to the curated prefix: that of the deepest category proposal
+    whose folders hold the path. A merged proposal stands for its merge target; a dropped or proposed
+    one (or a confirmed one not yet applied) gives way to its nearest confirmed, applied ancestor.
+    None when nothing qualifies: an unconfirmed proposal never decides a category."""
+    path = curated_rel_path.strip("/")
+    cats = {r.id: r for r in session.scalars(
+        select(SeedProposal).where(SeedProposal.kind == "category").order_by(SeedProposal.id))}
+    best: SeedProposal | None = None
+    depth = -1
+    for row in cats.values():
+        for folder in (row.data or {}).get("folders") or []:
+            folder = folder.strip("/")
+            if folder and (path == folder or path.startswith(folder + "/")) and folder.count("/") > depth:
+                best, depth = row, folder.count("/")
+    seen: set[int] = set()
+    row = best
+    while row is not None and row.id not in seen:
+        seen.add(row.id)
+        stand_in = _resolve(cats, row) or row
+        seen.add(stand_in.id)
+        if (stand_in.status == "confirmed" and stand_in.applied_id is not None
+                and session.get(Category, stand_in.applied_id) is not None):
+            return stand_in.applied_id
+        row = cats.get(stand_in.parent_id) if stand_in.parent_id is not None else None
+    return None
 
 
 def report(session: Session, config: Config) -> dict:

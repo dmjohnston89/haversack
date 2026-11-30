@@ -4,7 +4,8 @@ import pytest
 from sqlalchemy import func, select
 
 from haversack.db.models import (
-    Correction, Creator, CreatorAlias, InboxBatch, Location, Model, Release, Rule, Suggestion, Variant, VariantFile,
+    Category, Correction, Creator, CreatorAlias, InboxBatch, Location, Model, ModelCategory, Release, Rule, Suggestion,
+    Variant, VariantFile,
 )
 from haversack.intake import actions
 from haversack.intake.actions import ActionError
@@ -471,7 +472,7 @@ def test_learn_reruns_only_candidates_with_the_segment(env, monkeypatch):
     behir = _model(env, "Behir")
     calls = []
     real = actions.suggest_for
-    monkeypatch.setattr(actions, "suggest_for", lambda s, m, r: calls.append(m.id) or real(s, m, r))
+    monkeypatch.setattr(actions, "suggest_for", lambda s, m, *a, **k: calls.append(m.id) or real(s, m, *a, **k))
     actions.learn_segment(env.session, "Loot", "noise")
     env.session.commit()
     assert calls == [behir.id]
@@ -818,3 +819,64 @@ def test_owner_support_edit_clears_recorded_source(env):
     body = env.session.get(VariantFile, body.id)
     assert env.session.get(Variant, body.variant_id).support == "unknown"
     assert body.support_rule_id is None and body.support_twin_id is None
+
+
+def _categories(env, model):
+    env.session.expire_all()
+    return sorted(env.session.scalars(select(ModelCategory.category_id).where(ModelCategory.model_id == model.id)))
+
+
+def test_set_category_and_undo(env):
+    env.add({"Behir/Behir_Body.stl": 100, "Ogre/Ogre_Body.stl": 110}).index().group()
+    behir, ogre = _model(env, "Behir"), _model(env, "Ogre")
+    monsters = Category(name="Monsters")
+    env.session.add(monsters)
+    env.session.flush()
+    dragons = Category(name="Dragons", parent_id=monsters.id)
+    env.session.add(dragons)
+    env.session.commit()
+
+    batch = _commit(env, actions.set_field(env.session, [behir.id], "category", [dragons.id, monsters.id]))
+    assert _categories(env, behir) == sorted([monsters.id, dragons.id])
+    assert "category" in env.session.get(Model, behir.id).pinned_fields
+    (fix,) = env.session.scalars(select(Correction).where(Correction.batch_id == batch)).all()
+    assert (fix.field, fix.before, fix.after) == ("category", [], sorted([monsters.id, dragons.id]))
+    _commit(env, actions.set_field(env.session, [behir.id], "category", [dragons.id]))  # replaces, not adds
+    assert _categories(env, behir) == [dragons.id]
+    with pytest.raises(ActionError):
+        actions.set_field(env.session, [behir.id], "category", [999999])
+    env.session.rollback()
+    with pytest.raises(ActionError):
+        actions.set_field(env.session, [behir.id], "category", "Dragons")
+    env.session.rollback()
+    _commit(env, actions.undo_last(env.session))
+    assert _categories(env, behir) == sorted([monsters.id, dragons.id])
+    _commit(env, actions.undo_last(env.session))
+    assert _categories(env, behir) == []
+
+    # accepting a candidate with a pending category suggestion links it
+    rule_id = env.session.scalars(select(Rule.id).where(Rule.kind == "normalize")).first()
+    env.session.add(Suggestion(model_id=ogre.id, field="category", value=[monsters.id], confidence=0.8,
+                               rule_id=rule_id, explanation="Category from the curated folder tree", status="pending"))
+    env.session.commit()
+    _commit(env, actions.accept(env.session, [ogre.id]))
+    assert _categories(env, ogre) == [monsters.id]
+    stats = inbox_stats(env.session)
+    assert stats.accepted_as_is == 1
+    _commit(env, actions.undo_last(env.session))
+    assert _categories(env, ogre) == [] and env.session.get(Model, ogre.id).status == "candidate"
+
+    # a snapshot from before categories (no model_category table) leaves them alone on undo
+    _commit(env, actions.set_field(env.session, [ogre.id], "category", [dragons.id]))
+    batch = env.session.get(InboxBatch, _commit(env, actions.ignore(env.session, [ogre.id])))
+    snap = dict(batch.snapshot)
+    snap["tables"] = [t for t in snap["tables"] if t != "model_category"]
+    snap["rows"] = {k: v for k, v in snap["rows"].items() if k != "model_category"}
+    batch.snapshot = snap
+    env.session.commit()
+    env.session.execute(ModelCategory.__table__.delete().where(ModelCategory.model_id == ogre.id))
+    env.session.add(ModelCategory(model_id=ogre.id, category_id=monsters.id))
+    env.session.commit()
+    _commit(env, actions.undo_last(env.session))
+    assert env.session.get(Model, ogre.id).status == "candidate"
+    assert _categories(env, ogre) == [monsters.id]

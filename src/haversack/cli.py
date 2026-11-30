@@ -698,7 +698,7 @@ def inbox_resuggest_cmd(
             rules = active_rules(session)
             models = session.scalars(select(Model).where(Model.status == "candidate").order_by(Model.id)).all()
             for model in models:
-                suggest_for(session, model, rules)
+                suggest_for(session, model, rules, cfg)
             session.commit()
             typer.echo(f"Re-suggested {len(models)} candidate(s).")
     finally:

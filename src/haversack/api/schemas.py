@@ -116,6 +116,7 @@ class InboxRow(BaseModel):
     thumbnail_file_id: int | None
     print_type: str | None = None  # the set print type, else the pending suggestion
     variant_chips: list[VariantChip] = []  # one per variant, ordered by support, scale, edition
+    categories: list[str] = []  # display paths ("Monsters › Aberrations › Nothic") of the model's categories
 
 
 class AddFilesOut(BaseModel):
@@ -175,6 +176,12 @@ class SegmentOut(BaseModel):
     rule_ids: list[int]
 
 
+class CategoryOut(BaseModel):
+    id: int
+    name: str
+    path: str  # names from the top, joined with " › "
+
+
 class InboxDetail(BaseModel):
     id: int
     name: str
@@ -193,6 +200,7 @@ class InboxDetail(BaseModel):
     variants: list[InboxVariantOut]
     suggestions: list[SuggestionOut]
     segments: list[SegmentOut]
+    categories: list[CategoryOut] = []
 
 
 class InboxActionIn(BaseModel):

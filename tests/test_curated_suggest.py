@@ -1,0 +1,240 @@
+"""Curated candidates in the inbox: category, purchased and creator (NAS copy) suggestions."""
+
+import pytest
+from conftest import make_tree
+from sqlalchemy import select
+
+from haversack.archives.unpack import unpack_pending
+from haversack.config import Config, CuratedConfig, InboxScope, RootConfig
+from haversack.db.engine import init_db, session_factory
+from haversack.db.models import Category, Creator, Model, SeedProposal, Suggestion
+from haversack.intake.group import group_scope
+from haversack.intake.rules import active_rules
+from haversack.intake.suggest import source_ids, suggest_for
+from haversack.scan.hasher import hash_pending
+from haversack.scan.scanner import scan_root, sync_roots
+from haversack.seed import store
+
+BODY = b"behir-body-mesh" * 40
+HEAD = b"behir-head-mesh" * 40
+ROGUE = b"rogue-mesh-bytes" * 40
+KNIGHT = b"knight-mesh-bytes" * 40
+
+CURATED = {
+    "Curated/Monsters/Behir/Behir_Body.stl": BODY,
+    "Curated/Monsters/Behir/Behir_Head.stl": HEAD,
+    "Curated/Monsters/Aberrations/Nothic/nothic.stl": 110,
+    "Curated/Monsters/Aberrations/Gauth/gauth.stl": 120,
+    "Curated/Minis/Knight/knight.stl": KNIGHT,
+    "Curated/Minis/Creator B/Rogue/rogue.stl": ROGUE,
+    "Downloads/Thing/thing.stl": 130,  # in an inbox scope, but not curated
+}
+NAS = {
+    "Creator A - 2021-03 - March/Behir/Behir_Body.stl": BODY,
+    "Creator A - 2021-03 - March/Behir/Behir_Head.stl": HEAD,
+    "Creator A - 2021-03 - March/Rogue/rogue.stl": ROGUE,
+    "Unsorted/Knight/knight.stl": KNIGHT,
+}
+CURATED_SCOPE = InboxScope("cur", "Curated", purchased=True)
+OTHER_SCOPE = InboxScope("cur", "Downloads")
+
+
+class CuratedEnv:
+    """A consolidated root (curated tree under `Curated`, other files under `Downloads`) and a library root."""
+
+    def __init__(self, tmp_path, nas=None, purchased=True):
+        self.cur = make_tree(tmp_path / "cur", CURATED)
+        self.nas = make_tree(tmp_path / "nas", NAS if nas is None else nas)
+        self.scope = InboxScope("cur", "Curated", purchased=purchased)
+        self.cfg = Config(
+            data_dir=tmp_path / "data",
+            roots=[
+                RootConfig(name="cur", path=self.cur, kind="consolidated", priority=50),
+                RootConfig(name="nas", path=self.nas, kind="library", priority=40),
+            ],
+            leftover_patterns=["_cleanup/**"],
+            min_dup_size=0,
+            min_free_bytes=0,
+            curated=CuratedConfig(root="cur", prefix="Curated"),
+            inbox_scopes=[self.scope, OTHER_SCOPE],
+        )
+        self.engine = init_db(self.cfg)
+        self.session = session_factory(self.engine)()
+        sync_roots(self.session, self.cfg)
+        for name in ("cur", "nas"):
+            scan_root(self.session, self.cfg, name)
+        unpack_pending(self.session, self.cfg)
+        hash_pending(self.session, self.cfg, mode="all")
+        self.session.add_all([Creator(name="Creator A"), Creator(name="Creator B")])  # confirmed by the scan
+        self.session.commit()
+        store.scan(self.session, self.cfg)
+        self.session.commit()
+
+    def row(self, key):
+        return self.session.scalars(
+            select(SeedProposal).where(SeedProposal.kind == "category", SeedProposal.key == key)).one()
+
+    def confirm(self, *keys):
+        for key in keys:
+            store.edit(self.session, self.row(key).id, status="confirmed")
+        self.session.commit()
+
+    def confirm_all(self):
+        self.confirm(*self.session.scalars(select(SeedProposal.key).where(SeedProposal.kind == "category")))
+
+    def apply(self):
+        store.apply_confirmed(self.session)
+        self.session.commit()
+
+    def group(self):
+        for scope in (self.scope, OTHER_SCOPE):
+            group_scope(self.session, self.cfg, scope)
+        self.session.commit()
+
+    def resuggest(self, config=...):
+        rules = active_rules(self.session)
+        for m in self.session.scalars(select(Model).where(Model.status == "candidate")).all():
+            suggest_for(self.session, m, rules, config=self.cfg if config is ... else config)
+        self.session.commit()
+
+    def model(self, name):
+        return self.session.scalars(select(Model).where(Model.name == name)).one()
+
+    def pending(self, name):
+        model = self.model(name)
+        return {s.field: s for s in self.session.scalars(
+            select(Suggestion).where(Suggestion.model_id == model.id, Suggestion.status == "pending"))}
+
+    def category_of(self, name):
+        s = self.pending(name).get("category")
+        return s.value if s is not None else None
+
+    def cat_id(self, key):
+        return self.row(key).applied_id
+
+    def ids(self):
+        return source_ids(self.session, active_rules(self.session))
+
+    def close(self):
+        self.session.close()
+        self.engine.dispose()
+
+
+@pytest.fixture
+def make_env(tmp_path):
+    made = []
+
+    def make(**kw):
+        e = CuratedEnv(tmp_path / f"e{len(made)}", **kw)
+        made.append(e)
+        return e
+
+    yield make
+    for e in made:
+        e.close()
+
+
+def test_curated_candidate_gets_category_and_purchased(make_env):
+    env = make_env()
+    env.confirm_all()
+    env.apply()
+    env.group()
+    ids = env.ids()
+    pending = env.pending("Nothic")
+    assert pending["category"].value == [env.cat_id("monsters/aberrations/nothic")]
+    assert env.session.get(Category, pending["category"].value[0]).name == "Nothic"
+    assert pending["category"].rule_id == ids["category_curated"]
+    assert pending["category"].confidence == 0.8
+    assert (pending["purchased"].value, pending["purchased"].rule_id) == (True, ids["purchased_curated"])
+    assert env.category_of("Behir") == [env.cat_id("monsters/behir")]
+    assert env.category_of("Knight") == [env.cat_id("minis")]  # a set with no children: its folders map to it
+    thing = env.pending("Thing")  # not under the curated prefix, in an unflagged scope
+    assert "category" not in thing and "purchased" not in thing
+    env.resuggest(config=None)  # without a config: no curated or purchased-scope suggestions
+    assert "category" not in env.pending("Nothic") and "purchased" not in env.pending("Nothic")
+
+
+def test_unconfirmed_proposals_never_suggest(make_env):
+    env = make_env()
+    env.apply()  # nothing confirmed: nothing written
+    env.group()
+    for name in ("Behir", "Nothic", "Gauth", "Knight"):
+        assert env.category_of(name) is None
+    env.confirm("monsters", "monsters/aberrations", "monsters/aberrations/gauth")
+    env.resuggest()
+    assert env.category_of("Gauth") is None  # confirmed but not yet applied: no Category id to suggest
+    env.apply()
+    env.resuggest()
+    assert env.category_of("Gauth") == [env.cat_id("monsters/aberrations/gauth")]
+    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]  # creature proposed: its group
+    assert env.category_of("Behir") == [env.cat_id("monsters")]  # creature proposed: its set
+    assert env.category_of("Knight") is None  # nothing confirmed above it
+    env.confirm("monsters/aberrations/nothic")  # confirmed after the last apply: still no Category of its own
+    env.resuggest()
+    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    suggested = {v for s in env.session.scalars(select(Suggestion).where(
+        Suggestion.field == "category", Suggestion.status == "pending")) for v in s.value}
+    confirmed = {r.applied_id for r in env.session.scalars(
+        select(SeedProposal).where(SeedProposal.status == "confirmed")) if r.applied_id is not None}
+    assert suggested and suggested <= confirmed
+
+
+def test_dropped_creature_falls_back_to_group(make_env):
+    env = make_env()
+    env.confirm_all()
+    env.apply()
+    nothic_cat = env.cat_id("monsters/aberrations/nothic")
+    store.edit(env.session, env.row("monsters/aberrations/nothic").id, status="dropped")
+    env.session.commit()
+    env.group()  # dropped but not yet re-applied: its Category row still exists, and is never suggested
+    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    env.apply()
+    env.resuggest()
+    assert env.session.get(Category, nothic_cat) is None
+    assert env.category_of("Nothic") == [env.cat_id("monsters/aberrations")]
+    store.edit(env.session, env.row("monsters/aberrations").id, status="dropped")
+    env.session.commit()
+    env.resuggest()
+    assert env.category_of("Nothic") == [env.cat_id("monsters")]  # the nearest confirmed ancestor
+
+
+def test_merged_duplicate_maps_to_target(make_env):
+    env = make_env()
+    env.confirm_all()
+    store.edit(env.session, env.row("monsters/aberrations/gauth").id,
+               merged_into_id=env.row("monsters/aberrations/nothic").id)
+    env.session.commit()
+    env.apply()
+    env.group()
+    assert env.category_of("Gauth") == [env.cat_id("monsters/aberrations/nothic")]
+
+
+def test_creator_from_nas_copies_majority(make_env):
+    env = make_env()
+    env.apply()  # the two confirmed (existing) creators get their seed aliases
+    env.group()
+    ids = env.ids()
+    behir = env.pending("Behir")["creator"]
+    assert (behir.value, behir.rule_id, behir.confidence) == ("Creator A", ids["creator_hash_match"], 0.7)
+    assert behir.explanation.startswith('Creator from NAS copies under "Creator A - 2021-03 - March" (2 of 2 files)')
+    rogue = env.pending("Rogue")["creator"]  # an alias on the model's own path wins over its NAS copy
+    assert rogue.value == "Creator B" and rogue.rule_id != ids["creator_hash_match"]
+    assert "creator" not in env.pending("Knight")  # its NAS copy names no creator
+
+    tie = make_env(nas={
+        "Creator A - 2021-03 - March/Behir/Behir_Body.stl": BODY,
+        "Creator B - 2021-04 - April/Behir/Behir_Head.stl": HEAD,
+    })
+    tie.apply()
+    tie.group()
+    assert "creator" not in tie.pending("Behir")  # 1 of 2 each: no strict majority
+
+
+def test_purchased_only_for_flagged_scope(make_env):
+    flagged = make_env()
+    flagged.group()
+    assert flagged.pending("Knight")["purchased"].value is True
+    assert "purchased" not in flagged.pending("Thing")
+    unflagged = make_env(purchased=False)
+    unflagged.group()
+    assert "purchased" not in unflagged.pending("Knight")

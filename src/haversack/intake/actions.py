@@ -13,13 +13,16 @@ from datetime import datetime
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
+from haversack.config import Config
 from haversack.db.models import (
+    Category,
     Correction,
     Creator,
     CreatorAlias,
     InboxBatch,
     Location,
     Model,
+    ModelCategory,
     Release,
     SUPPORT_STATES,
     Rule,
@@ -35,16 +38,17 @@ from haversack.intake.normalize import make_key
 from haversack.intake.rules import active_rules
 from haversack.intake.suggest import json_key, plan_suggestions, suggest_for
 
-SETTABLE_FIELDS = ("name", "creator", "release", "print_type", "purchased", "tags")
+SETTABLE_FIELDS = ("name", "creator", "release", "print_type", "purchased", "tags", "category")
 PRINT_TYPES = ("resin", "fdm", "either")
 SEGMENT_KINDS = ("noise", "bucket")
 FIX_ACTIONS = ("set_field", "merge", "split", "set_support")
-_ALL_TABLES = ("model", "variant", "variant_file", "suggestion")
+_ALL_TABLES = ("model", "variant", "variant_file", "suggestion", "model_category")
 _TABLES = {
     "model": Model.__table__,
     "variant": Variant.__table__,
     "variant_file": VariantFile.__table__,
     "suggestion": Suggestion.__table__,
+    "model_category": ModelCategory.__table__,  # no id column: restored wholesale per model
 }
 _CHUNK = 500
 
@@ -111,7 +115,8 @@ def _scope_rows(session: Session, name: str, model_ids) -> list:
             )
         else:
             stmt = select(table).where(table.c.model_id.in_(chunk))
-        rows.extend(session.execute(stmt.order_by(table.c.id)).all())
+        order = (table.c.id,) if "id" in table.c else tuple(table.primary_key.columns)
+        rows.extend(session.execute(stmt.order_by(*order)).all())
     return rows
 
 
@@ -140,7 +145,8 @@ def _restore(session: Session, snap: dict) -> None:
     created = snap.get("created", {})
     scope = set(snap["models"]) | set(created.get("model", []))
     session.flush()
-    current = {name: {r._mapping["id"] for r in _scope_rows(session, name, scope)} for name in tables}
+    current = {name: {r._mapping["id"] for r in _scope_rows(session, name, scope)}
+               for name in tables if "id" in _TABLES[name].c}
     if "variant_file" in tables:  # file membership is rebuilt wholesale; nothing references it
         _delete_ids(session, _TABLES["variant_file"], current["variant_file"])
     if "model" in tables:
@@ -154,6 +160,12 @@ def _restore(session: Session, snap: dict) -> None:
     if "suggestion" in tables:
         _upsert(session, _TABLES["suggestion"], rows["suggestion"])
         _delete_ids(session, _TABLES["suggestion"], current["suggestion"] - {r["id"] for r in rows["suggestion"]})
+    if "model_category" in tables:  # snapshots older than categories have none and leave them alone
+        table = _TABLES["model_category"]
+        for chunk in _chunks(scope):
+            session.execute(delete(table).where(table.c.model_id.in_(chunk)))
+        for row in rows["model_category"]:
+            session.execute(insert(table).values(**_decode(table, row)))
     _delete_ids(session, Model.__table__, set(created.get("model", [])) - set(snap["models"]))
     _delete_ids(session, CreatorAlias.__table__, created.get("creator_alias", []))
     rule_ids = created.get("rule", [])
@@ -303,7 +315,14 @@ def _field_value(session: Session, model: Model, name: str):
         return model_tags(session, model.id)
     if name == "thumbnail":
         return model.thumbnail_file_id
+    if name == "category":
+        return model_categories(session, model.id)
     return getattr(model, name)
+
+
+def model_categories(session: Session, model_id: int) -> list[int]:
+    """The ids of the categories the model is in, sorted."""
+    return sorted(session.scalars(select(ModelCategory.category_id).where(ModelCategory.model_id == model_id)))
 
 
 def model_tags(session: Session, model_id: int) -> list[str]:
@@ -352,6 +371,23 @@ def _apply(b: _Batch, model: Model, name: str, value) -> None:
         model.purchased = value
     elif name == "thumbnail":
         model.thumbnail_file_id = value if isinstance(value, int) else None
+    elif name == "category":
+        if not isinstance(value, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in value):
+            raise Invalid("category must be a list of category ids")
+        wanted = list(dict.fromkeys(value))
+        known = set(session.scalars(select(Category.id).where(Category.id.in_(wanted)))) if wanted else set()
+        unknown = [i for i in wanted if i not in known]
+        if unknown:
+            raise Invalid(f"unknown category id(s): {unknown}")
+        links = session.scalars(select(ModelCategory).where(ModelCategory.model_id == model.id)).all()
+        for link in links:
+            if link.category_id not in known:
+                session.delete(link)
+        have = {link.category_id for link in links}
+        for i in wanted:
+            if i not in have:
+                session.add(ModelCategory(model_id=model.id, category_id=i))
+        session.flush()
     elif name == "tags":
         if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
             raise Invalid("tags must be a list of strings")
@@ -371,9 +407,9 @@ def _pin(model: Model, name: str) -> None:
         model.pinned_fields = [*(model.pinned_fields or []), name]
 
 
-def _resuggest(session: Session, model: Model) -> None:
+def _resuggest(session: Session, model: Model, config: Config | None) -> None:
     if model.status == "candidate":
-        suggest_for(session, model, active_rules(session))
+        suggest_for(session, model, active_rules(session), config)
 
 
 def _owner_support(vf: VariantFile) -> None:
@@ -407,7 +443,7 @@ def accept(session: Session, ids) -> int:
     _begin(session)
     models = _models(session, ids)
     b = _Batch(session, "accept", [m.id for m in models])
-    order = {"name": 0, "creator": 1, "release": 2}  # a release is looked up under its creator
+    order = {"name": 0, "creator": 1, "release": 2, "category": 3}  # a release is looked up under its creator
     for model in models:
         pinned = set(model.pinned_fields or [])
         pending = _pending(session, model.id)
@@ -415,7 +451,10 @@ def accept(session: Session, ids) -> int:
             if s.field in pinned or s.field == "add_files":
                 continue
             before = _field_value(session, model, s.field)
-            _apply(b, model, s.field, s.value)
+            value = s.value
+            if s.field == "category":  # a category withdrawn since it was suggested is skipped
+                value = [i for i in value or [] if isinstance(i, int) and session.get(Category, i) is not None]
+            _apply(b, model, s.field, value)
             s.status = "accepted"
             b.correct(model.id, field=s.field, before=before, after=s.value, suggestion_id=s.id, rule_id=s.rule_id)
         model.status = "accepted"
@@ -423,7 +462,7 @@ def accept(session: Session, ids) -> int:
     return b.finish()
 
 
-def set_field(session: Session, ids, field_name: str, value) -> int:
+def set_field(session: Session, ids, field_name: str, value, config: Config | None = None) -> int:
     """Set a field by hand on candidates or accepted models: it is pinned and its pending suggestion withdrawn."""
     _begin(session)
     if field_name not in SETTABLE_FIELDS:
@@ -438,11 +477,11 @@ def set_field(session: Session, ids, field_name: str, value) -> int:
             s.status = "superseded"
         session.flush()
         b.correct(model.id, field=field_name, before=before, after=_field_value(session, model, field_name))
-        _resuggest(session, model)  # confidence reflects the pinned field
+        _resuggest(session, model, config)  # confidence reflects the pinned field
     return b.finish()
 
 
-def merge(session: Session, ids, into_id: int) -> int:
+def merge(session: Session, ids, into_id: int, config: Config | None = None) -> int:
     """Move the variants and files of candidates `ids` into model `into_id` (a candidate or accepted);
     the sources become ignored with a merge note."""
     _begin(session)
@@ -473,11 +512,11 @@ def merge(session: Session, ids, into_id: int) -> int:
         session.flush()
         b.correct(src.id, before={"status": "candidate"}, after={"into_id": target.id, "files": moved})
     b.correct(target.id, after={"merged_ids": [m.id for m in sources]})
-    _resuggest(session, target)
+    _resuggest(session, target, config)
     return b.finish()
 
 
-def set_support(session: Session, model_id: int, variant_id: int, support: str) -> int:
+def set_support(session: Session, model_id: int, variant_id: int, support: str, config: Config | None = None) -> int:
     """Relabel one variant's support state. If the model already has a variant with that support
     (same scale and edition), the files join it and the relabelled variant goes away."""
     _begin(session)
@@ -514,11 +553,11 @@ def set_support(session: Session, model_id: int, variant_id: int, support: str) 
         session.flush()
     b.correct(model.id, field="support", before={"variant_id": variant.id, "support": before},
               after={"support": support})
-    _resuggest(session, model)
+    _resuggest(session, model, config)
     return b.finish()
 
 
-def set_file_support(session: Session, model_id: int, file_ids, support: str) -> int:
+def set_file_support(session: Session, model_id: int, file_ids, support: str, config: Config | None = None) -> int:
     """Move single files of a model into its variant with `support` (same scale and edition as the
     variant each file comes from), creating that variant if needed; emptied variants go away."""
     _begin(session)
@@ -557,11 +596,13 @@ def set_file_support(session: Session, model_id: int, file_ids, support: str) ->
             session.delete(v)
     session.flush()
     b.correct(model.id, field="support", after={"support": support, "file_ids": sorted(moved)})
-    _resuggest(session, model)
+    _resuggest(session, model, config)
     return b.finish()
 
 
-def split(session: Session, model_id: int, variant_ids=(), file_ids=()) -> tuple[int, int]:
+def split(
+    session: Session, model_id: int, variant_ids=(), file_ids=(), config: Config | None = None
+) -> tuple[int, int]:
     """Move whole variants and/or single files of a candidate into a new candidate.
 
     Returns (batch id, new model id).
@@ -608,8 +649,8 @@ def split(session: Session, model_id: int, variant_ids=(), file_ids=()) -> tuple
     b.correct(model.id, after=after)
     b.correct(new.id, after={"from_id": model.id, **after})
     rules = active_rules(session)
-    suggest_for(session, model, rules)
-    suggest_for(session, new, rules)
+    suggest_for(session, model, rules, config)
+    suggest_for(session, new, rules, config)
     return b.finish(), new.id
 
 
@@ -782,14 +823,14 @@ def _rekey(session: Session, model_ids: list[int], rules) -> Iterator[tuple[Mode
             yield model, key if key is not None and key != model.scope_key else None
 
 
-def _rerun(session: Session, model_ids: list[int]) -> None:
+def _rerun(session: Session, model_ids: list[int], config: Config | None) -> None:
     """Re-key and re-suggest these pending candidates under the current rules. Learning never
     splits or merges candidates: a candidate whose files now disagree keeps its key."""
     rules = active_rules(session)
     for model, key in _rekey(session, model_ids, rules):
         if key is not None:
             model.scope_key = key
-        suggest_for(session, model, rules)
+        suggest_for(session, model, rules, config)
     session.flush()
 
 
@@ -853,13 +894,13 @@ def _override_older(b: _Batch, key: str, keep: str) -> None:
     session.flush()
 
 
-def _learn(session: Session, action: str, key: str, add) -> LearnResult:
+def _learn(session: Session, action: str, key: str, add, config: Config | None) -> LearnResult:
     _begin(session)
     ids = _candidates_with(session, key)
     b = _Batch(session, action, ids, ("model", "suggestion"))
     before = _fingerprint(b.rows)
     rule = add(b)
-    _rerun(session, ids)
+    _rerun(session, ids, config)
     after = _fingerprint(dump_models(session, ids, ("model", "suggestion")))
     changed = sorted(mid for mid in ids if before.get(mid) != after.get(mid))
     keep = set(changed)
@@ -869,7 +910,7 @@ def _learn(session: Session, action: str, key: str, add) -> LearnResult:
     return LearnResult(b.finish(snapshot_models=changed, rows=rows), rule.id, len(changed))
 
 
-def learn_segment(session: Session, segment_key: str, kind: str) -> LearnResult:
+def learn_segment(session: Session, segment_key: str, kind: str, config: Config | None = None) -> LearnResult:
     """Mark a segment as noise or a bucket (a correction token rule), then re-run the pending
     candidates under that segment. An identical correction rule is reused, not duplicated."""
     rule = _segment_rule(segment_key, kind)
@@ -884,10 +925,10 @@ def learn_segment(session: Session, segment_key: str, kind: str) -> LearnResult:
         b.note_created("rule", rule.id)
         return rule
 
-    return _learn(session, "learn_segment", rule.payload["value"], add)
+    return _learn(session, "learn_segment", rule.payload["value"], add, config)
 
 
-def learn_alias(session: Session, segment_key: str, creator_name: str) -> LearnResult:
+def learn_alias(session: Session, segment_key: str, creator_name: str, config: Config | None = None) -> LearnResult:
     """Make a segment an alias of a creator (a correction CreatorAlias plus the creator_alias Rule
     grouping reads; corrections take precedence over seed and builtin aliases), then re-run the
     pending candidates under that segment. An alias already in force is reused."""
@@ -915,10 +956,10 @@ def learn_alias(session: Session, segment_key: str, creator_name: str) -> LearnR
         b.note_created("rule", rule.id)
         return rule
 
-    return _learn(session, "learn_alias", rule.payload["pattern"], add)
+    return _learn(session, "learn_alias", rule.payload["pattern"], add, config)
 
 
-def preview_rule(session: Session, kind: str, payload: dict) -> int:
+def preview_rule(session: Session, kind: str, payload: dict, config: Config | None = None) -> int:
     """How many pending candidates a rule would change. Read-only: nothing is written or locked.
 
     kind: "noise" or "bucket" (payload segment_key) or "alias" (payload segment_key, creator).
@@ -938,7 +979,7 @@ def preview_rule(session: Session, kind: str, payload: dict) -> int:
             if new_key is not None:  # a detached stand-in, so the real row is never touched
                 probe = Model(id=model.id, name=model.name, status=model.status, confidence=model.confidence,
                               pinned_fields=list(model.pinned_fields or []), scope_key=new_key)
-            plan = plan_suggestions(session, probe, rules)
+            plan = plan_suggestions(session, probe, rules, config)
             if new_key is not None or (plan is not None and plan.changes(model)):
                 n += 1
     return n
