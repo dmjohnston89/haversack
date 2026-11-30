@@ -291,11 +291,25 @@ def _keyword_category(session: Session, rules: RuleSet, names: list[str], ids) -
         return None
     matcher = KeywordMatcher(entries)
     for name in names:
-        hit = matcher.match(name)
+        hit = _deepest_on_one_chain(session, matcher.best(name))
         if hit is not None:
             cat = session.get(Category, hit[0])
             return Draft("category", [hit[0]], CATEGORY_KEYWORD, rule_id,
                          f'Category "{cat.name}" from the word "{hit[1]}"')
+    return None
+
+
+def _deepest_on_one_chain(session: Session, hits: list[tuple[int, str]]) -> tuple[int, str] | None:
+    """The one best keyword hit, or, when the tied categories all lie on one Category ancestor chain (a
+    creature and its family), the deepest of them. A tie across unrelated categories gives None."""
+    for cat_id, phrase in hits:
+        above: set[int] = set()
+        cat = session.get(Category, cat_id)
+        while cat is not None and cat.parent_id is not None and cat.parent_id not in above:
+            above.add(cat.parent_id)
+            cat = session.get(Category, cat.parent_id)
+        if all(other == cat_id or other in above for other, _ in hits):
+            return cat_id, phrase
     return None
 
 

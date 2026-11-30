@@ -52,3 +52,50 @@ def test_extra_keywords_file(tmp_path, caplog):
     assert t.classify("Brickforge Walls")[0] == "Terrain & scenery/Modular tiles & walls"
     assert any("No/Such/Path" in r.getMessage() for r in caplog.records)
     assert t.classify("Zzz") is None
+
+
+def test_ies_plurals_singularize():
+    assert normalize("Mummies") == " mummy "
+    assert normalize("Monstrosities") == " monstrosity "
+    t = load_taxonomy()
+    assert t.classify("Mummies")[0] == "Miniatures/Creatures/Undead"
+    assert t.classify("Harpies")[0] == "Miniatures/Creatures/Monstrosities"
+    assert t.classify("Monstrosities")[0] == "Miniatures/Creatures/Monstrosities"
+    # "-ie" singulars meet their "-ies" plurals
+    assert t.classify("Zombies")[0] == t.classify("Zombie")[0] == "Miniatures/Creatures/Undead"
+    assert t.classify("Plaguezombies")[0] == "Miniatures/Creatures/Undead"
+
+
+def test_best_lists_every_tied_target():
+    m = KeywordMatcher([("A", ["skeleton"]), ("B", ["skeleton"]), ("C", ["archer"]), ("D", ["skeleton archer"])])
+    assert m.best("Skeleton Knight") == [("A", "skeleton"), ("B", "skeleton")]
+    assert m.match("Skeleton Knight") is None
+    assert m.best("Skeleton Archers") == [("D", "skeleton archer")]
+    assert m.best("Nothing Here") == []
+
+
+def test_single_letter_and_empty_keywords_ignored():
+    m = KeywordMatcher([("A", ["x", "--", "7", "wing"])])
+    assert m.match("X Wing") == ("A", "wing")
+    assert m.match("X Ray") is None
+
+
+def test_extra_keywords_file_rejects_bad_values(tmp_path, caplog):
+    f = tmp_path / "extra.toml"
+    f.write_text(
+        '"Miniatures/Creatures/Undead" = "boneman"\n'
+        '"Miniatures/Creatures/Fiends" = ["hellspawn", 3]\n'
+        '"Miniatures/Characters/Heroes" = ["x", "--", "swordsaint"]\n',
+        encoding="utf-8",
+    )
+    base = load_taxonomy()
+    with caplog.at_level(logging.WARNING):
+        t = load_taxonomy(f)
+    assert t.nodes["Miniatures/Creatures/Undead"].keywords == base.nodes["Miniatures/Creatures/Undead"].keywords
+    assert t.nodes["Miniatures/Creatures/Fiends"].keywords == base.nodes["Miniatures/Creatures/Fiends"].keywords
+    heroes = t.nodes["Miniatures/Characters/Heroes"].keywords
+    assert "swordsaint" in heroes and "x" not in heroes and "--" not in heroes
+    assert t.classify("O Ring") is None and t.classify("B Thing") is None
+    assert t.classify("Swordsaint")[0] == "Miniatures/Characters/Heroes"
+    text = caplog.text
+    assert "Miniatures/Creatures/Undead" in text and "Miniatures/Creatures/Fiends" in text

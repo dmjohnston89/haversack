@@ -114,7 +114,7 @@ def env(tmp_path):
 def test_scan_proposes_tree_and_folders(env):
     result = env.scan()
     assert result == {"categories": {"new": TREE_NODES + CREATURES, "kept": 0}, "creators": {"new": 3, "kept": 0},
-                      "folders": {"mapped": 12, "unsorted": 1}}
+                      "folders": {"mapped": 12, "unsorted": 1}, "keywords_file": None}
     rows = env.session.scalars(select(SeedProposal).where(SeedProposal.kind == "category")).all()
     tree = [r for r in rows if r.data["source"] == "taxonomy"]
     assert len(tree) == TREE_NODES and all(r.status == "proposed" and not r.edited for r in rows)
@@ -636,3 +636,87 @@ def test_apply_writes_keyword_rules(env):
     env.session.commit()
     assert not [r for r in _keyword_rules(env) if r.payload["name"] == f"seed-category-{UNDEAD}"]
     assert [r for r in _keyword_rules(env, enabled=False) if r.payload["name"] == f"seed-category-{UNDEAD}"]
+
+
+def test_scan_reports_keywords_file(env, tmp_path):
+    assert env.scan()["keywords_file"] is None
+    extra = tmp_path / "local.toml"
+    extra.write_text('"Miniatures/Characters/Heroes" = ["odd thing"]\n', encoding="utf-8")
+    env.cfg = replace(env.cfg, curated=replace(env.cfg.curated, keywords=extra))
+    assert env.scan()["keywords_file"] == "ok"
+    env.cfg = replace(env.cfg, curated=replace(env.cfg.curated, keywords=tmp_path / "missing.toml"))
+    assert env.scan()["keywords_file"].startswith("skipped: ")
+    bad = tmp_path / "bad.toml"
+    bad.write_text("this is = = not toml\n", encoding="utf-8")
+    env.cfg = replace(env.cfg, curated=replace(env.cfg.curated, keywords=bad))
+    flag = env.scan()["keywords_file"]
+    assert flag.startswith("skipped: ") and "TOMLDecodeError" in flag
+
+
+def test_cli_seed_scan_prints_skipped_keywords_file(env, tmp_path):
+    cfg = tmp_path / "haversack.toml"
+    cfg.write_text(
+        f'data_dir = "{env.cfg.data_dir.as_posix()}"\n'
+        f'[[roots]]\nname = "cur"\npath = "{env.cur.as_posix()}"\nkind = "consolidated"\n'
+        f'[[roots]]\nname = "nas"\npath = "{env.nas.as_posix()}"\nkind = "library"\n'
+        f'[curated]\nroot = "cur"\nprefix = "Curated"\nkeywords = "{(tmp_path / "missing.toml").as_posix()}"\n'
+    )
+    env.close()
+    result = CliRunner().invoke(cli_app, ["seed", "scan", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "Keywords file skipped: " in result.output and "missing.toml" in result.output
+
+
+def test_report_tree_counts_keywords(env, tmp_path):
+    env.scan()
+    undead = env.row("category", UNDEAD)
+    store.edit(env.session, undead.id, status="confirmed")
+    store.edit(env.session, undead.id, add_keyword="bonewalker")
+    env.session.commit()
+    tree = {t["proposal_id"]: t for t in store.report(env.session, env.cfg)["categories"]["tree"]}
+    assert tree[undead.id]["keywords"] == len(store.keywords(undead)) > 1
+    cfg = tmp_path / "haversack.toml"
+    cfg.write_text(
+        f'data_dir = "{env.cfg.data_dir.as_posix()}"\n'
+        f'[[roots]]\nname = "cur"\npath = "{env.cur.as_posix()}"\nkind = "consolidated"\n'
+        f'[curated]\nroot = "cur"\nprefix = "Curated"\n'
+    )
+    env.close()
+    result = CliRunner().invoke(cli_app, ["seed", "report", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    line = next(ln for ln in result.output.splitlines() if "Undead" in ln)
+    assert str(len(store.keywords(undead))) in line.split()
+    assert "keywords" in result.output
+
+
+def test_folders_follow_merges_and_flag_dropped_categories(env):
+    env.scan()
+    skeleton, undead = env.row("category", SKELETON), env.row("category", UNDEAD)
+    slaad = env.row("category", SLAAD)
+    store.edit(env.session, skeleton.id, merged_into_id=undead.id)
+    store.edit(env.session, undead.id, status="confirmed")
+    store.edit(env.session, slaad.id, status="dropped")
+    env.session.commit()
+    mapping = store.folder_mapping(env.session)
+    a, und = env.row("folder", "Monsters/Undead/Skeleton A"), env.row("folder", "Monsters/Undead")
+    assert mapping[a.id] == (undead.id, None) and mapping[und.id] == (undead.id, None)
+    blue = env.row("folder", "Monsters/Blue Slaad")
+    assert mapping[blue.id] == (None, "Blue Slaad")
+    odd = env.row("folder", "Minis/Odd Thing")
+    assert mapping[odd.id] == (None, None)
+    node = next(t for t in store.category_tree(env.session) if t["proposal_id"] == undead.id)
+    assert {"Monsters/Undead", "Monsters/Undead/Skeleton A", "Monsters/Undead/Skeleton B"} <= set(node["folders"])
+    assert node["files"] == 4  # each folder row's own count, summed
+
+
+def test_folder_cannot_map_to_dropped_or_merged_category(env):
+    env.scan()
+    odd = env.row("folder", "Minis/Odd Thing")
+    skeleton, undead, slaad = env.row("category", SKELETON), env.row("category", UNDEAD), env.row("category", SLAAD)
+    store.edit(env.session, skeleton.id, merged_into_id=undead.id)
+    store.edit(env.session, slaad.id, status="dropped")
+    for target in (skeleton, slaad, env.row("creator", "creator a")):
+        with pytest.raises(ValueError):
+            store.edit(env.session, odd.id, parent_id=target.id)
+    store.edit(env.session, odd.id, parent_id=undead.id)
+    assert odd.parent_id == undead.id

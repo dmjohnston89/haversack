@@ -26,10 +26,19 @@ def _words(text: str) -> list[str]:
     for word in text.split():
         if any(c.isdigit() for c in word):  # sizes and counts ("32mm", "2")
             continue
-        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        if len(word) > 4 and word.endswith("ies"):  # mummies -> mummy, zombies -> zomby
+            word = word[:-3] + "y"
+        elif len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
+        if len(word) > 4 and word.endswith("ie"):  # zombie -> zomby, so it meets "zombies"
+            word = word[:-2] + "y"
         words.append(word)
     return words
+
+
+def _usable(words: list[str]) -> bool:
+    """A keyword phrase worth matching: not empty and not a single letter."""
+    return bool(words) and not (len(words) == 1 and len(words[0]) < 2)
 
 
 def normalize(text: str) -> str:
@@ -39,19 +48,28 @@ def normalize(text: str) -> str:
 
 
 class KeywordMatcher[T]:
-    """Maps a name to the target whose keyword phrase matches it best (None if none or a tie)."""
+    """Maps a name to the target whose keyword phrase matches it best (None if none or a tie).
+
+    Phrases that normalize to nothing or to a single letter are ignored."""
 
     def __init__(self, entries: Iterable[tuple[T, Iterable[str]]]):
         self._phrases: list[tuple[T, str, str, int, bool]] = []  # target, original, normalized, words, suffix-ok
         for target, phrases in entries:
             for phrase in phrases:
                 words = _words(phrase)
-                if not words:
+                if not _usable(words):
                     continue
                 suffix_ok = len(words) == 1 and len(words[0]) >= _MIN_SUFFIX_LEN
                 self._phrases.append((target, phrase, " " + " ".join(words) + " ", len(words), suffix_ok))
 
     def match(self, name: str) -> tuple[T, str] | None:
+        hits = self.best(name)
+        if not hits or len({t for t, _ in hits}) > 1:
+            return None
+        return hits[0]
+
+    def best(self, name: str) -> list[tuple[T, str]]:
+        """Every (target, phrase) with the best score for `name`, one per target, in phrase order."""
         words = _words(name)
         padded = " " + " ".join(words) + " "
         best: tuple[int, int] | None = None
@@ -65,11 +83,9 @@ class KeywordMatcher[T]:
                 continue
             if best is None or score > best:
                 best, hits = score, [(target, phrase)]
-            elif score == best:
+            elif score == best and all(t != target for t, _ in hits):
                 hits.append((target, phrase))
-        if best is None or len({t for t, _ in hits}) > 1:
-            return None
-        return hits[0]
+        return hits
 
 
 @dataclass(frozen=True)
@@ -112,5 +128,10 @@ def load_taxonomy(extra: Path | None = None) -> Taxonomy:
             if node is None:
                 log.warning("keywords file %s: unknown category path %r, skipped", extra, path)
                 continue
+            if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+                log.warning("keywords file %s: %r is not a list of strings, skipped", extra, path)
+                continue
             nodes[path] = Node(node.path, node.name, node.parent, node.keywords + tuple(words))
+    nodes = {p: Node(n.path, n.name, n.parent, tuple(k for k in n.keywords if _usable(_words(k))))
+             for p, n in nodes.items()}
     return Taxonomy(nodes)

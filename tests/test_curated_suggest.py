@@ -163,7 +163,10 @@ def test_curated_candidate_gets_category_and_purchased(make_env):
     thing = env.pending("Thing")  # not under the curated prefix, in an unflagged scope
     assert "category" not in thing and "purchased" not in thing
     env.resuggest(config=None)  # without a config: no curated or purchased-scope suggestions
-    assert "category" not in env.pending("Nothic") and "purchased" not in env.pending("Nothic")
+    pending = env.pending("Nothic")
+    assert "purchased" not in pending
+    # only the keyword one: "nothic" names both the creature and its family; the deeper one wins
+    assert (pending["category"].value, pending["category"].rule_id) == ([env.cat_id(NOTHIC)], ids["category_keyword"])
 
 
 def test_unconfirmed_proposals_never_suggest(make_env):
@@ -350,3 +353,39 @@ def test_curated_beats_keyword(make_env):
     env.group()
     s = env.pending("Nothic")["category"]
     assert s.rule_id == env.ids()["category_curated"]
+
+
+def _skeleton_creature(env):
+    undead = env.row(f"{CR}/undead")
+    skeleton = store.add_category(env.session, "Skeleton", undead.id)
+    store.edit(env.session, skeleton.id, add_keyword="skeleton")
+    env.session.commit()
+    env.apply()
+    return skeleton
+
+
+def test_keyword_tie_on_one_chain_picks_the_deepest(make_env):
+    env = _keyword_env(make_env, {"Downloads/Skeleton Archers/sa.stl": 303}, confirm=True)
+    skeleton = _skeleton_creature(env)
+    env.resuggest()
+    s = env.pending("Skeleton Archers")["category"]
+    assert s.value == [skeleton.applied_id]
+    assert s.explanation.startswith('Category "Skeleton" from the word "skeleton"')
+
+
+def test_keyword_tie_across_unrelated_categories_gives_none(make_env):
+    env = _keyword_env(make_env, {"Downloads/Owlbear Zombie/oz.stl": 304}, confirm=True)
+    env.confirm(f"{CR}/monstrosities")
+    env.apply()
+    env.resuggest()
+    assert env.category_of("Owlbear Zombie") is None
+
+
+def test_keyword_tie_with_unconfirmed_creature_never_suggests_it(make_env):
+    env = _keyword_env(make_env, {"Downloads/Skeleton Archers/sa.stl": 303}, confirm=True)
+    skeleton = _skeleton_creature(env)
+    store.edit(env.session, skeleton.id, status="proposed")
+    env.session.commit()
+    env.apply()
+    env.resuggest()
+    assert env.category_of("Skeleton Archers") == [env.cat_id(f"{CR}/undead")]

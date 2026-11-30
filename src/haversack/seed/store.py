@@ -86,17 +86,18 @@ def _untouched(row: SeedProposal) -> bool:
     return row.status == "proposed" and not row.edited
 
 
-def _taxonomy(config: Config) -> Taxonomy:
-    """The built-in tree plus the local keywords file; an unreadable or malformed file is logged and skipped."""
+def _taxonomy(config: Config) -> tuple[Taxonomy, str | None]:
+    """The built-in tree plus the local keywords file, and how the file went: None when none is configured,
+    "ok", or "skipped: <reason>" (an unreadable or malformed file is logged and skipped)."""
     extra = config.curated.keywords if config.curated is not None else None
     if extra is None:
-        return load_taxonomy(None)
+        return load_taxonomy(None), None
     try:
-        return load_taxonomy(extra)
+        return load_taxonomy(extra), "ok"
     except Exception as exc:  # noqa: BLE001 - a bad local file must not break the scan
         log.warning("keywords file %s skipped (%s: %s); using the built-in keywords only",
                     extra, type(exc).__name__, exc)
-        return load_taxonomy(None)
+        return load_taxonomy(None), f"skipped: {extra}: {type(exc).__name__}: {exc}"
 
 
 def _retire(session: Session, doomed: list[SeedProposal]) -> None:
@@ -132,10 +133,10 @@ def scan(session: Session, config: Config) -> dict:
     if config.curated is None:
         raise ValueError("no [curated] section in the config")
     rules = active_rules(session)
-    taxonomy = _taxonomy(config)
+    taxonomy, keywords_file = _taxonomy(config)
     existing = {(r.kind, r.key): r for r in session.scalars(select(SeedProposal))}
     out = {"categories": {"new": 0, "kept": 0}, "creators": {"new": 0, "kept": 0},
-           "folders": {"mapped": 0, "unsorted": 0}}
+           "folders": {"mapped": 0, "unsorted": 0}, "keywords_file": keywords_file}
 
     # categories: the tree's nodes, then curated creatures
     paths = [p for _, p in _curated_locations(session, config, CATEGORY_FILE_KINDS)]
@@ -325,6 +326,8 @@ def edit(
             parent = _target(session, parent_id, "parent_id")
             if parent.kind != "category":
                 raise ValueError(f"a {row.kind}'s parent must be a category")
+            if row.kind == "folder" and parent.status in ("dropped", "merged"):
+                raise ValueError(f"cannot map a folder to a {parent.status} category")
             if row.kind == "category" and (
                     parent.id == row.id or any(a.id == row.id for a in _ancestors(session, parent))):
                 raise ValueError("a category cannot sit under itself")
@@ -640,20 +643,43 @@ def apply_confirmed(session: Session) -> dict:
 # --- tree and report ---------------------------------------------------------------------------
 
 
-def category_tree(session: Session) -> list[dict]:
-    """Confirmed categories with their Category id (None before apply), ` › `-joined path, and the folder
-    rows mapped to them (their own plus merged duplicates'): folder paths and summed files, ordered by path."""
+def folder_mapping(session: Session) -> dict[int, tuple[int | None, str | None]]:
+    """Folder proposal id -> (id of the category proposal it shows under, name of its category when that
+    needs re-mapping). A merged category stands for its merge target. A folder whose category is dropped
+    (or merged into one that is dropped or gone) shows under none and needs re-mapping; an Unsorted
+    folder gives (None, None)."""
     cats = {r.id: r for r in session.scalars(select(SeedProposal).where(SeedProposal.kind == "category"))}
-    mapped: dict[int, list[SeedProposal]] = {}
-    for f in session.scalars(select(SeedProposal).where(
-            SeedProposal.kind == "folder", SeedProposal.parent_id.is_not(None))):
-        mapped.setdefault(f.parent_id, []).append(f)
-    merged: dict[int, list[SeedProposal]] = {}
-    for r in cats.values():
-        if r.status == "merged":
-            target = _resolve(cats, r)
-            if target is not None:
-                merged.setdefault(target.id, []).append(r)
+    out: dict[int, tuple[int | None, str | None]] = {}
+    for f in session.scalars(select(SeedProposal).where(SeedProposal.kind == "folder")):
+        cat = cats.get(f.parent_id) if f.parent_id is not None else None
+        if cat is None:
+            out[f.id] = (None, None)
+            continue
+        stand_in = _resolve(cats, cat)
+        if stand_in is None or stand_in.status in ("dropped", "merged"):
+            out[f.id] = (None, cat.name)
+        else:
+            out[f.id] = (stand_in.id, None)
+    return out
+
+
+def mapped_folders(session: Session) -> dict[int, list[SeedProposal]]:
+    """Folder rows grouped by the category proposal they show under (see `folder_mapping`)."""
+    targets = folder_mapping(session)
+    out: dict[int, list[SeedProposal]] = {}
+    for f in session.scalars(select(SeedProposal).where(SeedProposal.kind == "folder")):
+        target = targets.get(f.id, (None, None))[0]
+        if target is not None:
+            out.setdefault(target, []).append(f)
+    return out
+
+
+def category_tree(session: Session) -> list[dict]:
+    """Confirmed categories with their Category id (None before apply), ` › `-joined path, keyword count,
+    and the folder rows shown under them (their own plus merged duplicates'): folder paths and summed
+    files, ordered by path."""
+    cats = {r.id: r for r in session.scalars(select(SeedProposal).where(SeedProposal.kind == "category"))}
+    mapped = mapped_folders(session)
     out = []
     for row in cats.values():
         if row.status != "confirmed":
@@ -664,7 +690,7 @@ def category_tree(session: Session) -> list[dict]:
             seen.add(p.id)
             names.append(p.name)
             p = _confirmed_parent(cats, p)
-        folders = [f for r in (row, *merged.get(row.id, [])) for f in mapped.get(r.id, [])]
+        folders = mapped.get(row.id, [])
         out.append({
             "id": row.applied_id,
             "proposal_id": row.id,
@@ -672,6 +698,7 @@ def category_tree(session: Session) -> list[dict]:
             "path": PATH_SEP.join(reversed(names)),
             "files": sum(int((f.data or {}).get("files", 0)) for f in folders),
             "folders": sorted({f.key for f in folders}),
+            "keywords": len(keywords(row)),
         })
     return sorted(out, key=lambda t: (t["path"].lower(), t["proposal_id"]))
 

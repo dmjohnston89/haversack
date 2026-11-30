@@ -31,7 +31,7 @@ function pathOf(rows: SeedProposal[], id: number): string {
   }
   return names.join(' › ')
 }
-const plural =(n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`
 
 function counts(rows: SeedProposal[]) {
   const live = rows.filter((r) => !HIDDEN.has(r.status))
@@ -113,6 +113,7 @@ function FolderItem({ folder, options, patch, busy }: { folder: SeedProposal; op
   return (
     <li className={styles.folder} data-testid={`folder-${folder.key}`}>
       <span className={styles.name}>{folder.key}</span>
+      {folder.remap && <span className={styles.badge}>{`needs re-map (was ${folder.remap})`}</span>}
       <span className={`muted ${styles.count}`}>{plural(folder.files ?? 0, 'file')}</span>
       <button type="button" disabled={busy} aria-expanded={open} onClick={() => setOpen(!open)}>
         Map to…
@@ -331,10 +332,18 @@ export default function Seed() {
         .sort((a, b) => a.path.localeCompare(b.path)),
     [catRows],
   )
-  const unsorted = useMemo(() => folderRows.filter((f) => f.parent_id === null).sort((a, b) => a.key.localeCompare(b.key)), [folderRows])
+  // A folder shows under the category it maps to (a merged one's target); one with none, or whose category
+  // was dropped (it needs a re-map), shows under Unsorted.
+  const unsorted = useMemo(
+    () => folderRows.filter((f) => (f.mapped_to ?? null) === null).sort((a, b) => a.key.localeCompare(b.key)),
+    [folderRows],
+  )
   const mappedTo = useMemo(() => {
     const m = new Map<number, SeedProposal[]>()
-    for (const f of folderRows) if (f.parent_id !== null) m.set(f.parent_id, [...(m.get(f.parent_id) ?? []), f])
+    for (const f of folderRows) {
+      const to = f.mapped_to ?? null
+      if (to !== null) m.set(to, [...(m.get(to) ?? []), f])
+    }
     return m
   }, [folderRows])
 

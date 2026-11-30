@@ -9,7 +9,7 @@ from haversack.api.app import create_app
 from haversack.api.seed import router as seed_router
 from haversack.db.models import Category
 from test_auth import build, hdr
-from test_seed_store import CREATURES, CURATED, HEROES, MINI, NAS, SKELETON, TREE_NODES, SeedEnv
+from test_seed_store import CREATURES, CURATED, HEROES, MINI, NAS, SKELETON, SLAAD, TREE_NODES, UNDEAD, SeedEnv
 
 
 @pytest.fixture
@@ -126,3 +126,35 @@ def test_seed_api_folders_and_keywords(client):
     word = heroes["keywords"][0]
     r = client.patch(f"/api/seed/proposals/{heroes['id']}", json={"remove_keyword": word})
     assert word not in r.json()["keywords"] and "Zork Knights" in r.json()["keywords"]
+
+
+def test_seed_api_folders_of_merged_and_dropped_categories(client):
+    assert client.post("/api/seed/scan").json()["keywords_file"] is None
+    cats = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "category"}).json()}
+    skeleton, undead, slaad = cats[SKELETON], cats[UNDEAD], cats[SLAAD]
+    assert client.patch(f"/api/seed/proposals/{skeleton['id']}", json={"merged_into_id": undead["id"]}).status_code == 200
+    assert client.patch(f"/api/seed/proposals/{slaad['id']}", json={"status": "dropped"}).status_code == 200
+
+    folders = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "folder"}).json()}
+    a = folders["Monsters/Undead/Skeleton A"]
+    assert (a["parent_id"], a["mapped_to"], a["remap"]) == (skeleton["id"], undead["id"], None)
+    blue = folders["Monsters/Blue Slaad"]
+    assert (blue["parent_id"], blue["mapped_to"], blue["remap"]) == (slaad["id"], None, "Blue Slaad")
+    odd = folders["Minis/Odd Thing"]
+    assert (odd["mapped_to"], odd["remap"]) == (None, None)
+
+    cats = {p["key"]: p for p in client.get("/api/seed/proposals", params={"kind": "category"}).json()}
+    assert {"Monsters/Undead", "Monsters/Undead/Skeleton A", "Monsters/Undead/Skeleton B"} <= set(cats[UNDEAD]["folders"])
+    assert cats[UNDEAD]["folder_count"] == len(cats[UNDEAD]["folders"])
+    assert cats[SKELETON]["folders"] == [] and cats[SLAAD]["folders"] == []
+
+    # a folder cannot be mapped to a dropped or merged category
+    for target in (skeleton, slaad):
+        assert client.patch(f"/api/seed/proposals/{odd['id']}", json={"parent_id": target["id"]}).status_code == 422
+    r = client.patch(f"/api/seed/proposals/{blue['id']}", json={"parent_id": undead["id"]})
+    assert r.status_code == 200 and (r.json()["mapped_to"], r.json()["remap"]) == (undead["id"], None)
+
+    client.patch(f"/api/seed/proposals/{undead['id']}", json={"status": "confirmed"})
+    tree = {t["proposal_id"]: t for t in client.get("/api/seed/report").json()["categories"]["tree"]}
+    assert "Monsters/Undead/Skeleton A" in tree[undead["id"]]["folders"]
+    assert tree[undead["id"]]["keywords"] == len(cats[UNDEAD]["keywords"])

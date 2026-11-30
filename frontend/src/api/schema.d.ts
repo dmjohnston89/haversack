@@ -978,6 +978,10 @@ export interface components {
             keywords: string[];
             /** Pick */
             pick?: string | null;
+            /** Mapped To */
+            mapped_to?: number | null;
+            /** Remap */
+            remap?: string | null;
         };
         /** SeedReportCategories */
         SeedReportCategories: {
@@ -1054,6 +1058,8 @@ export interface components {
             categories: components["schemas"]["SeedScanCounts"];
             creators: components["schemas"]["SeedScanCounts"];
             folders: components["schemas"]["SeedScanFolders"];
+            /** Keywords File */
+            keywords_file?: string | null;
         };
         /** SeedTreeNode */
         SeedTreeNode: {
@@ -1069,6 +1075,11 @@ export interface components {
             files: number;
             /** Folders */
             folders: string[];
+            /**
+             * Keywords
+             * @default 0
+             */
+            keywords: number;
         };
         /** SegmentOut */
         SegmentOut: {

@@ -192,3 +192,24 @@ def test_creator_from_thumbnails(rules):
 def test_creator_from_release_parent(rules):
     cands = propose_creators(["Studio D/2021-03 Set/a.stl", "Studio D/2021-04 Set/b.stl"], rules)
     assert [(c.name, c.source, c.folders) for c in cands] == [("Studio D", "release-parent", 2)]
+
+
+def test_family_folder_with_loose_files_maps_to_the_family(taxonomy, rules):
+    folders, creatures = mapped(
+        ["Monsters/Monstrosities/loose.stl", "Monsters/Monstrosities/Owlbear/o.stl",
+         "Monsters/Monstrosities/Harpies/h.stl"], taxonomy, rules)
+    mon = f"{CREATURES}/monstrosities"
+    assert folders["Monsters/Monstrosities"].target_key == mon
+    assert set(creatures) == {f"{mon}/owlbear", f"{mon}/harpies"}
+    assert folders["Monsters/Monstrosities/Owlbear"].target_key == f"{mon}/owlbear"
+
+
+def test_creature_key_never_takes_a_node_key(rules):
+    tax = Taxonomy({
+        "Miniatures": Node("Miniatures", "Miniatures", None, ()),
+        "Miniatures/Creatures": Node("Miniatures/Creatures", "Creatures", "Miniatures", ("monster",)),
+        "Miniatures/Creatures/Weird": Node("Miniatures/Creatures/Weird", "Weird", "Miniatures/Creatures", ()),
+    })
+    folders, creatures = mapped(["Monsters/Weird/w.stl", "Monsters/Gloop/g.stl"], tax, rules)
+    assert set(creatures) == {f"{CREATURES}/gloop"}
+    assert folders["Monsters/Weird"].target_key == f"{CREATURES}/weird"

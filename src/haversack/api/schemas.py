@@ -282,6 +282,8 @@ class SeedProposalOut(BaseModel):
     source: str | None
     keywords: list[str] = []  # categories only
     pick: str | None = None  # folders: the classifier's node key
+    mapped_to: int | None = None  # folders: the category shown under (a merged one's target); None = Unsorted
+    remap: str | None = None  # folders: the dropped category's name when the folder needs re-mapping
 
 
 class SeedEditIn(BaseModel):
@@ -316,6 +318,7 @@ class SeedScanOut(BaseModel):
     categories: SeedScanCounts
     creators: SeedScanCounts
     folders: SeedScanFolders
+    keywords_file: str | None = None  # None: none configured; "ok"; or "skipped: <reason>"
 
 
 class SeedApplyCategories(BaseModel):
@@ -348,6 +351,7 @@ class SeedTreeNode(BaseModel):
     path: str
     files: int
     folders: list[str]
+    keywords: int = 0
 
 
 class SeedReportCategories(BaseModel):

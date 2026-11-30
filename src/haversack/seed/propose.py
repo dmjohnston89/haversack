@@ -130,6 +130,7 @@ def map_curated(
 
     rows: list[FolderCandidate] = []
     found: dict[str, dict] = {}
+    node_keys = {node_key(p) for p in taxonomy.nodes}
 
     def row(folder: str, key: str | None, phrase: str | None) -> None:
         rows.append(FolderCandidate(folder, files[folder], key, phrase))
@@ -162,6 +163,12 @@ def map_curated(
         m = taxonomy.classify(name(folder))
         path, phrase = m if m else (None, None)
         named = [c for c in children(folder) if analyzer.seg(name(c), None, "").role == "name"]
+        if path and is_family(path) and normalize(name(folder)) == normalize(taxonomy.nodes[path].name):
+            row(folder, node_key(path), phrase)  # a family's own folder ("Monstrosities"), loose files and all
+            if depth(folder) < _MAX_DEPTH:
+                for child in named:
+                    creature_or_container(child, path)
+            return
         if len(named) >= 2 and folder not in direct and depth(folder) < _MAX_DEPTH:
             fam = path if path and is_family(path) and names_node(name(folder), path) else None
             if fam:
@@ -177,6 +184,9 @@ def map_curated(
             row(folder, node_key(fam), phrase if own else None)
             return
         key = f"{node_key(fam)}/{make_key(cname)}"
+        if key in node_keys:  # a creature never takes a tree node's key: the folder maps to the node
+            row(folder, key, phrase if own else None)
+            return
         c = found.setdefault(key, {"name": cname, "parent": node_key(fam), "folders": []})
         c["folders"].append(folder)
         row(folder, key, phrase if own else None)
