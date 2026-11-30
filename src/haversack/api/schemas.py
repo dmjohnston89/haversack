@@ -266,7 +266,8 @@ class SeedProposalOut(BaseModel):
     status: str
     merged_into_id: int | None
     applied_id: int | None
-    folders: list[str] | int  # categories: source folders; creators: how many folders named them
+    folders: list[str]  # categories: source folders; empty for creators (only a count is kept)
+    folder_count: int  # categories: len(folders); creators: how many folders named them
     files: int | None  # categories only
     spellings: list[str]  # creators only
     examples: list[str]  # creators only
@@ -310,9 +311,16 @@ class SeedApplyCreators(BaseModel):
     aliases: int
 
 
+class SeedApplyWithdrawn(BaseModel):
+    categories: int  # Category rows deleted (merged away, or dropped and unused)
+    aliases: int  # seed CreatorAlias rows deleted
+    rules: int  # seed creator_alias Rules disabled
+
+
 class SeedApplyOut(BaseModel):
     categories: SeedApplyCategories
     creators: SeedApplyCreators
+    withdrawn: SeedApplyWithdrawn
 
 
 class SeedTreeNode(BaseModel):

@@ -55,10 +55,12 @@ def test_seed_api_scan_edit_apply(client, env):
     assert set(cats) >= {"monsters", "monsters/aberrations/nothic"}
     nothic = cats["monsters/aberrations/nothic"]
     assert nothic["folders"] == ["Monsters/Aberrations/Nothic"] and nothic["files"] == 1
+    assert nothic["folder_count"] == 1
     assert nothic["status"] == "proposed" and nothic["role"] == "creature"
     creators = client.get("/api/seed/proposals", params={"kind": "creator"}).json()
     a = next(p for p in creators if p["key"] == "creator a")
     assert a["spellings"] == ["Creator A"] and a["source"] == "pattern" and len(a["examples"]) == 2
+    assert (a["folders"], a["folder_count"]) == ([], 2)
     assert client.get("/api/seed/proposals", params={"kind": "other"}).status_code == 422
 
     monsters = cats["monsters"]["id"]
@@ -81,7 +83,7 @@ def test_seed_api_scan_edit_apply(client, env):
 
     r = client.post("/api/seed/apply")
     assert r.status_code == 200, r.text
-    assert r.json() == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 1, "linked": 0, "aliases": 2}}
+    assert r.json() == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 1, "linked": 0, "aliases": 2}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
     env.session.expire_all()
     names = {c.name for c in env.session.scalars(select(Category))}
     assert names == {"Monsters", "Nothic Seer", "Knights"}  # Knights under an unconfirmed set: top level

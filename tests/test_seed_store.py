@@ -9,7 +9,7 @@ from haversack.archives.unpack import unpack_pending
 from haversack.cli import app as cli_app
 from haversack.config import Config, CuratedConfig, RootConfig
 from haversack.db.engine import init_db, session_factory
-from haversack.db.models import Category, Creator, CreatorAlias, Rule, SeedProposal
+from haversack.db.models import Category, Creator, CreatorAlias, Model, ModelCategory, Rule, SeedProposal
 from haversack.scan.hasher import hash_pending
 from haversack.scan.scanner import scan_root, sync_roots
 from haversack.seed import store
@@ -178,7 +178,7 @@ def test_apply_writes_only_confirmed(env):
     store.edit(env.session, env.row("creator", "creator b").id, status="dropped")
     result = store.apply_confirmed(env.session)
     env.session.commit()
-    assert result == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 0, "linked": 0, "aliases": 0}}
+    assert result == {"categories": {"created": 3, "updated": 0}, "creators": {"created": 0, "linked": 0, "aliases": 0}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
     cats = {c.name: c for c in env.session.scalars(select(Category))}
     assert set(cats) == {"Monsters", "Nothic", "Behir"}
     assert all(c.source == "seed" for c in cats.values())
@@ -204,7 +204,7 @@ def test_apply_twice_is_idempotent_and_renames(env):
 
     again = store.apply_confirmed(env.session)
     env.session.commit()
-    assert again == {"categories": {"created": 0, "updated": 0}, "creators": {"created": 0, "linked": 1, "aliases": 0}}
+    assert again == {"categories": {"created": 0, "updated": 0}, "creators": {"created": 0, "linked": 1, "aliases": 0}, "withdrawn": {"categories": 0, "aliases": 0, "rules": 0}}
     assert tuple(env.count(m) for m in (Category, Creator, CreatorAlias, Rule)) == counts
 
     nothic = env.row("category", "monsters/aberrations/nothic")
@@ -290,6 +290,121 @@ def test_add_category(env):
         store.add_category(env.session, "  ", None)
     with pytest.raises(ValueError):
         store.add_category(env.session, "X", env.row("creator", "creator a").id)
+
+
+def _seed_aliases(env, key):
+    return env.session.scalars(select(CreatorAlias).where(
+        CreatorAlias.source == "seed", CreatorAlias.pattern == key)).all()
+
+
+def _seed_rules(env, key, enabled=True):
+    return [r for r in env.session.scalars(select(Rule).where(
+        Rule.origin == "seed", Rule.kind == "creator_alias", Rule.enabled.is_(enabled)))
+        if r.payload.get("pattern") == key]
+
+
+def _link(env, category_id):
+    model = Model(name=f"model for {category_id}")
+    env.session.add(model)
+    env.session.flush()
+    env.session.add(ModelCategory(model_id=model.id, category_id=category_id))
+    env.session.flush()
+    return model
+
+
+def _links(env, model):
+    return env.session.scalars(select(ModelCategory.category_id).where(ModelCategory.model_id == model.id)).all()
+
+
+def test_drop_after_apply_withdraws_creator_aliases(env):
+    env.scan()
+    b = env.row("creator", "creator b")
+    store.edit(env.session, b.id, status="confirmed")
+    store.apply_confirmed(env.session)
+    env.session.commit()
+    creator_id = b.applied_id
+    assert _seed_aliases(env, "creator b") and _seed_rules(env, "creator b")
+    rules = env.count(Rule)
+
+    store.edit(env.session, b.id, status="dropped")
+    result = store.apply_confirmed(env.session)
+    env.session.commit()
+    assert result["withdrawn"] == {"categories": 0, "aliases": 1, "rules": 1}
+    assert _seed_aliases(env, "creator b") == [] and _seed_rules(env, "creator b") == []
+    assert env.session.get(Creator, creator_id).name == "Creator B"  # the Creator row stays
+    assert env.count(Rule) == rules  # disabled, not deleted
+
+    store.edit(env.session, b.id, status="confirmed")  # confirming again brings them back, no duplicates
+    store.apply_confirmed(env.session)
+    env.session.commit()
+    assert len(_seed_aliases(env, "creator b")) == 1 and len(_seed_rules(env, "creator b")) == 1
+    assert env.count(Rule) == rules
+
+
+def test_merge_after_apply_moves_category_links(env):
+    env.scan()
+    ogre = env.row("category", "monsters/ogre")
+    slaad = env.row("category", "monsters/blue slaad")
+    for row in (env.row("category", "monsters"), ogre, slaad):
+        store.edit(env.session, row.id, status="confirmed")
+    store.apply_confirmed(env.session)
+    env.session.commit()
+    old_id = slaad.applied_id
+    only_slaad = _link(env, old_id)
+    both = _link(env, old_id)
+    env.session.add(ModelCategory(model_id=both.id, category_id=ogre.applied_id))
+    env.session.commit()
+
+    store.edit(env.session, slaad.id, merged_into_id=ogre.id)
+    result = store.apply_confirmed(env.session)
+    env.session.commit()
+    assert result["withdrawn"]["categories"] == 1
+    assert env.session.get(Category, old_id) is None and slaad.applied_id is None
+    assert _links(env, only_slaad) == [ogre.applied_id]
+    assert _links(env, both) == [ogre.applied_id]  # the duplicate link is not doubled
+
+
+def test_dropped_category_in_use_is_kept(env):
+    env.scan()
+    monsters = env.row("category", "monsters")
+    group = env.row("category", "monsters/aberrations")
+    nothic = env.row("category", "monsters/aberrations/nothic")
+    ogre = env.row("category", "monsters/ogre")
+    for row in (monsters, group, nothic, ogre):
+        store.edit(env.session, row.id, status="confirmed")
+    store.apply_confirmed(env.session)
+    env.session.commit()
+    nothic_cat, group_cat, ogre_cat = nothic.applied_id, group.applied_id, ogre.applied_id
+    model = _link(env, nothic_cat)
+    env.session.commit()
+
+    for row in (group, nothic, ogre):
+        store.edit(env.session, row.id, status="dropped")
+    result = store.apply_confirmed(env.session)
+    env.session.commit()
+    assert result["withdrawn"]["categories"] == 2  # the unused group and ogre go
+    assert env.session.get(Category, group_cat) is None and env.session.get(Category, ogre_cat) is None
+    kept = env.session.get(Category, nothic_cat)
+    assert kept is not None and nothic.applied_id == nothic_cat and _links(env, model) == [nothic_cat]
+    assert kept.parent_id == monsters.applied_id  # re-parented past the deleted group
+    assert [t["path"] for t in store.category_tree(env.session)] == ["Monsters"]
+
+
+def test_vanished_spelling_alias_withdrawn(env):
+    env.scan()
+    a = env.row("creator", "creator a")
+    a.data = {**a.data, "spellings": [*a.data["spellings"], "CA Old"]}  # as an earlier scan had mined it
+    store.edit(env.session, a.id, status="confirmed")
+    assert store.apply_confirmed(env.session)["creators"]["aliases"] == 2
+    env.session.commit()
+    assert _seed_aliases(env, "ca old")
+
+    env.scan()  # the folders no longer give "CA Old"
+    result = store.apply_confirmed(env.session)
+    env.session.commit()
+    assert result["withdrawn"] == {"categories": 0, "aliases": 1, "rules": 1}
+    assert _seed_aliases(env, "ca old") == [] and _seed_rules(env, "ca old") == []
+    assert _seed_aliases(env, "creator a") and _seed_rules(env, "creator a")
 
 
 def test_report_counts_nas_copies(env):

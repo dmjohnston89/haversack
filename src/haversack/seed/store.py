@@ -9,7 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from haversack.config import Config
-from haversack.db.models import Category, Creator, CreatorAlias, Location, Rule, SeedProposal, SourceRoot
+from haversack.db.models import (
+    Category, Creator, CreatorAlias, Location, ModelCategory, Rule, SeedProposal, SourceRoot,
+)
 from haversack.intake.normalize import make_key
 from haversack.intake.rules import active_rules
 from haversack.seed.propose import propose_categories, propose_creators
@@ -327,10 +329,77 @@ def _ensure_alias(session: Session, creator: Creator, key: str) -> bool:
     return added
 
 
+def _withdraw_categories(session: Session, cats: dict[int, SeedProposal]) -> int:
+    """Reconcile the Category rows of proposals no longer confirmed; returns how many were deleted.
+
+    A merged entry's model links move to its target's Category, and its own Category goes. A dropped
+    (or otherwise unconfirmed) entry's Category goes only if no model uses it; one in use stays, since
+    the owner's assignments stand, but `category_tree` leaves it out."""
+    deleted = 0
+    for row in cats.values():
+        if row.status == "confirmed" or row.applied_id is None:
+            continue
+        old = session.get(Category, row.applied_id)
+        if old is None:
+            row.applied_id = None
+            continue
+        target = _resolve(cats, row) if row.status == "merged" else None
+        new_cat = target.applied_id if target is not None and target.status == "confirmed" else None
+        if new_cat is not None:
+            taken = set(session.scalars(select(ModelCategory.model_id).where(ModelCategory.category_id == new_cat)))
+            for link in session.scalars(select(ModelCategory).where(ModelCategory.category_id == old.id)).all():
+                if link.model_id not in taken:
+                    session.add(ModelCategory(model_id=link.model_id, category_id=new_cat))
+                session.delete(link)
+            session.flush()
+        elif session.scalar(select(func.count()).select_from(ModelCategory).where(
+                ModelCategory.category_id == old.id)):
+            continue  # dropped but in use: keep it
+        # Child Categories move to the nearest surviving confirmed ancestor's Category.
+        ancestor = _confirmed_parent(cats, row)
+        fallback = new_cat if new_cat is not None else (ancestor.applied_id if ancestor is not None else None)
+        owners = {r.applied_id: r for r in cats.values() if r.applied_id is not None}
+        for child in session.scalars(select(Category).where(Category.parent_id == old.id)).all():
+            owner = owners.get(child.id)
+            parent = _confirmed_parent(cats, owner) if owner is not None else None
+            child.parent_id = (parent.applied_id if parent is not None and parent.applied_id != old.id
+                               else fallback)
+        session.flush()
+        session.delete(old)
+        row.applied_id = None
+        deleted += 1
+    session.flush()
+    return deleted
+
+
+def _withdraw_aliases(session: Session, claimed: set[tuple[str, int]], names: dict[int, str]) -> tuple[int, int]:
+    """Delete seed CreatorAliases and disable seed creator_alias Rules that no confirmed creator claims.
+    Aliases and rules of other sources, and Creator rows, are never touched."""
+    aliases = rules = 0
+    for alias in session.scalars(select(CreatorAlias).where(CreatorAlias.source == "seed")).all():
+        if (make_key(alias.pattern), alias.creator_id) not in claimed:
+            session.delete(alias)
+            aliases += 1
+    claimed_rules = {(key, names[cid].lower()) for key, cid in claimed}
+    for rule in session.scalars(select(Rule).where(
+            Rule.kind == "creator_alias", Rule.origin == "seed", Rule.enabled.is_(True))).all():
+        p = rule.payload or {}
+        if (make_key(str(p.get("pattern", ""))), str(p.get("creator", "")).lower()) not in claimed_rules:
+            rule.enabled = False
+            rules += 1
+    session.flush()
+    return aliases, rules
+
+
 def apply_confirmed(session: Session) -> dict:
     """Write confirmed proposals: Category rows (source seed) and Creators with seed aliases and rules.
-    Rows written before are updated in place through `applied_id`; nothing is duplicated."""
-    out = {"categories": {"created": 0, "updated": 0}, "creators": {"created": 0, "linked": 0, "aliases": 0}}
+    Rows written before are updated in place through `applied_id`; nothing is duplicated. Then withdraw
+    what no confirmed proposal claims any more (`_withdraw_categories`, `_withdraw_aliases`)."""
+    out = {
+        "categories": {"created": 0, "updated": 0},
+        "creators": {"created": 0, "linked": 0, "aliases": 0},
+        "withdrawn": {"categories": 0, "aliases": 0, "rules": 0},
+    }
 
     cats = {r.id: r for r in session.scalars(
         select(SeedProposal).where(SeedProposal.kind == "category").order_by(SeedProposal.id))}
@@ -360,6 +429,7 @@ def apply_confirmed(session: Session) -> dict:
         if row.status == "confirmed":
             place(row, frozenset({row.id}))
     session.flush()
+    out["withdrawn"]["categories"] = _withdraw_categories(session, cats)
 
     creators = {r.id: r for r in session.scalars(
         select(SeedProposal).where(SeedProposal.kind == "creator").order_by(SeedProposal.id))}
@@ -369,31 +439,39 @@ def apply_confirmed(session: Session) -> dict:
             target = _resolve(creators, r)
             if target is not None:
                 merged_in.setdefault(target.id, []).append(r)
+    by_key: dict[str, Creator] = {}  # matched in Python by make_key, not SQLite lower() (ASCII only)
+    for c in session.scalars(select(Creator).order_by(Creator.id)):
+        by_key.setdefault(make_key(c.name), c)
+    claimed: set[tuple[str, int]] = set()
+    names: dict[int, str] = {}
     for row in (r for r in creators.values() if r.status == "confirmed"):
         creator = session.get(Creator, row.applied_id) if row.applied_id is not None else None
         if creator is not None:
             out["creators"]["linked"] += 1
-            clash = session.scalars(select(Creator).where(
-                func.lower(Creator.name) == row.name.lower(), Creator.id != creator.id)).first()
-            if row.edited and creator.name.lower() != row.name.lower() and clash is None:
+            if row.edited and make_key(creator.name) != make_key(row.name) and make_key(row.name) not in by_key:
+                by_key.pop(make_key(creator.name), None)
                 creator.name = row.name
+                by_key[make_key(row.name)] = creator
         else:
-            creator = session.scalars(select(Creator).where(
-                func.lower(Creator.name) == row.name.lower()).order_by(Creator.id)).first()
+            creator = by_key.get(make_key(row.name))
             if creator is not None:
                 out["creators"]["linked"] += 1
             else:
                 creator = Creator(name=row.name)
                 session.add(creator)
                 session.flush()
+                by_key[make_key(row.name)] = creator
                 out["creators"]["created"] += 1
             row.applied_id = creator.id
+        names[creator.id] = creator.name
         keys: list[str] = []
         for r in (row, *merged_in.get(row.id, [])):
             keys += [r.key, *(make_key(s) for s in spellings(r))]
         for key in dict.fromkeys(k for k in keys if k):
             out["creators"]["aliases"] += _ensure_alias(session, creator, key)
+            claimed.add((key, creator.id))
     session.flush()
+    out["withdrawn"]["aliases"], out["withdrawn"]["rules"] = _withdraw_aliases(session, claimed, names)
     return out
 
 
@@ -433,8 +511,8 @@ def category_tree(session: Session) -> list[dict]:
 
 
 def _alias_matcher(session: Session):
-    """A test for whether a folder name names a confirmed creator: its key, or a Patreon-style name in it,
-    matches an exact or prefix CreatorAlias or a creator's name."""
+    """A test for whether a folder name names a creator: its key, or a Patreon-style name in it, matches
+    the name of any Creator or any exact or prefix CreatorAlias (every source: seed, correction, manual)."""
     exact = {make_key(n) for n in session.scalars(select(Creator.name))}
     prefix: set[str] = set()
     for pattern, ptype in session.execute(select(CreatorAlias.pattern, CreatorAlias.pattern_type)):

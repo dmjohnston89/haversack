@@ -42,7 +42,8 @@ def _out(row: SeedProposal) -> schemas.SeedProposalOut:
     return schemas.SeedProposalOut(
         id=row.id, kind=row.kind, key=row.key, name=row.name, role=row.role, parent_id=row.parent_id,
         status=row.status, merged_into_id=row.merged_into_id, applied_id=row.applied_id,
-        folders=data.get("folders", [] if is_cat else 0),
+        folders=list(data.get("folders", [])) if is_cat else [],
+        folder_count=len(data.get("folders", [])) if is_cat else int(data.get("folders", 0)),
         files=data.get("files", 0) if is_cat else None,
         spellings=[] if is_cat else store.spellings(row),
         examples=list(data.get("examples", [])),
