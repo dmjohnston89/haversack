@@ -32,6 +32,9 @@ app.add_typer(consolidate_app, name="consolidate")
 inbox_app = typer.Typer(help="Import inbox commands.", no_args_is_help=True)
 app.add_typer(inbox_app, name="inbox")
 
+support_app = typer.Typer(help="Support detection commands.", no_args_is_help=True)
+app.add_typer(support_app, name="support")
+
 
 @app.callback()
 def main() -> None:
@@ -697,3 +700,87 @@ def inbox_resuggest_cmd(
             typer.echo(f"Re-suggested {len(models)} candidate(s).")
     finally:
         engine.dispose()
+
+
+def _pct(value: float | None) -> str:
+    return "-" if value is None else f"{value:.1%}"
+
+
+@support_app.command("measure")
+def support_measure_cmd(
+    sample: int = typer.Option(2000, "--sample", help="Geometry sample size (half presupported, half unsupported)."),
+    seed: int = typer.Option(1, "--seed", help="Seed for the sample and the train/test split."),
+    max_mb: int = typer.Option(300, "--max-mb", help="Skip STL files larger than this many MB."),
+    no_geometry: bool = typer.Option(False, "--no-geometry", help="Measure twin matching only."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Measure twin matching and the geometry detector against files whose names state support.
+
+    Reads only; writes report.json and samples.csv under data_dir/support-measure/.
+    """
+    from haversack.support.measure import (
+        SHIP_PRECISION, ground_truth, measure_geometry, measure_twins, prevalence_pre, sample_geometry,
+    )
+    from haversack.support.report import write_reports
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    geo = None
+    try:
+        with session_factory(engine)() as session:
+            items = ground_truth(session, cfg)
+            twin = measure_twins(items)
+            if not no_geometry:
+                max_bytes = max_mb * 1024**2
+                samples = sample_geometry(items, sample, seed, max_bytes)
+
+                def progress(n: int, total: int) -> None:
+                    if n % 100 == 0 or n == total:
+                        typer.echo(f"  geometry: {n:,}/{total:,} meshes read", err=True)
+
+                geo = measure_geometry(session, cfg, samples, seed, prevalence_pre(items),
+                                       max_bytes=max_bytes, progress=progress)
+            session.rollback()
+    finally:
+        engine.dispose()
+
+    typer.echo("Twin matching (each labelled file's label hidden and predicted from its twins)")
+    typer.echo(_table(
+        ["rule", "predicted", "correct", "precision"],
+        [[op, r["predicted"], r["correct"], _pct(r["precision"])] for op, r in twin.per_rule.items()],
+    ))
+    typer.echo(f"labelled: {twin.labelled:,}  unlabelled: {twin.unlabelled:,}  coverage: {_pct(twin.coverage)}  "
+               f"would label: {twin.would_label:,} unlabelled file(s)")
+    typer.echo("")
+    if geo is None:
+        typer.echo("Geometry: skipped (--no-geometry)")
+    else:
+        t = geo.thresholds
+        typer.echo(f"Geometry (thresholds tuned on {geo.train_size:,} train meshes, scored on {geo.test_size:,} test meshes)")
+        per_class = ", ".join(f"{k} {v:,}" for k, v in geo.per_class.items())
+        typer.echo(f"sampled: {geo.sampled:,} of {geo.requested:,} requested ({per_class})")
+        if geo.short:
+            typer.echo("short: " + ", ".join(f"{k} {v:,} fewer than half" for k, v in geo.short.items()))
+        typer.echo("skipped: " + ", ".join(f"{k} {v:,}" for k, v in geo.skipped.items()))
+        typer.echo(f"thresholds: min_raft_area={t.min_raft_area} min_struts={t.min_struts} "
+                   f"max_strut_fill={t.max_strut_fill} min_low_share={t.min_low_share}")
+        s = geo.test
+        typer.echo(_table(
+            ["metric", "test"],
+            [["precision_pre", _pct(s["precision_pre"])],
+             [f"precision_pre_weighted ({geo.prevalence_pre:.0%} pre)", _pct(s["precision_pre_weighted"])],
+             ["recall_pre", _pct(s["recall_pre"])],
+             ["precision_unsup", _pct(s["precision_unsup"])],
+             ["coverage", _pct(s["coverage"])]],
+        ))
+        preds = ("presupported", "unsupported", "unsure")
+        typer.echo(_table(
+            ["truth / predicted", *preds],
+            [[truth, *(s["confusion"][(truth, p)] for p in preds)] for truth in ("presupported", "unsupported")],
+        ))
+        typer.echo(f"time per mesh: median {geo.seconds_median:.2f} s, p95 {geo.seconds_p95:.2f} s; "
+                   f"peak RSS {geo.peak_rss_mb:,.0f} MB")
+        verdict = "yes" if geo.ships else "no"
+        typer.echo(f"Geometry ships: {verdict} (bar: presupported precision >= {SHIP_PRECISION:.0%} raw and reweighted)")
+    folder = write_reports(cfg, twin, geo, geo.rows if geo is not None else [])
+    typer.echo(f"Report: {folder}")

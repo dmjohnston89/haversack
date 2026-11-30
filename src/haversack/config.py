@@ -82,6 +82,7 @@ class Config:
     lan_owner_port: int | None = None
     lan_allowed_hosts: tuple[str, ...] = ()  # extra Host names the LAN port accepts, lowercased, no ports
     inbox_scopes: list[InboxScope] = field(default_factory=list)  # as configured; see all_inbox_scopes
+    geometry_support_detection: bool = False  # M3d: only `support measure` (always on there) uses geometry
 
     def __post_init__(self) -> None:
         if self.db_path is None:
@@ -269,6 +270,9 @@ def load_config(path: Path | None = None) -> Config:
     lan_allowed_hosts = _parse_hosts(env_hosts.split(",") if env_hosts else raw.get("lan_allowed_hosts", []))
     access = _parse_access(raw.get("access", {}))
     inbox_scopes = _parse_inbox(raw.get("inbox", {}), roots)
+    geometry = raw.get("geometry_support_detection", False)
+    if not isinstance(geometry, bool):
+        raise ValueError(f"geometry_support_detection must be true or false, not {geometry!r}")
     config = Config(
         data_dir=data_dir,
         roots=roots,
@@ -283,6 +287,7 @@ def load_config(path: Path | None = None) -> Config:
         lan_owner_port=lan_owner_port,
         lan_allowed_hosts=lan_allowed_hosts,
         inbox_scopes=inbox_scopes,
+        geometry_support_detection=geometry,
     )
     _check_paths(config, base)
     return config
