@@ -98,6 +98,29 @@ def test_creator_min_folders_one_keeps_singletons(rules):
     assert [c.key for c in cands] == ["creator b"]
 
 
+def test_creator_single_big_folder_kept_by_file_count(rules):
+    cands = propose_creators([
+        "Patreon - Creator X/Set 1/a.stl",
+        "Patreon - Creator X/Set 1/b.stl",
+        "Patreon - Creator X/Set 2/deep/c.stl",
+    ], rules)
+    assert [(c.key, c.folders, c.files, c.source) for c in cands] == [("creator x", 1, 3, "pattern")]
+
+
+def test_creator_single_small_folder_dropped(rules):
+    assert propose_creators(["Patreon - Creator X/Set 1/a.stl", "Patreon - Creator X/b.stl"], rules) == []
+
+
+def test_creator_files_counts_thumbnails_and_release_children(rules):
+    thumbs = propose_creators([
+        "Pack 1/Product Thumbnails_Line C_May 2026_X.jpg",
+        "Pack 2/Product Thumbnails_Line C_May 2026_X.jpg",
+    ], rules)
+    assert [(c.folders, c.files) for c in thumbs] == [(2, 2)]
+    rel = propose_creators(["Studio D/2021-03 Set/a.stl", "Studio D/2021-03 Set/b.stl", "Studio D/2021-04 Set/c.stl"], rules)
+    assert [(c.folders, c.files) for c in rel] == [(2, 3)]
+
+
 def test_creator_from_thumbnails(rules):
     cands = propose_creators([
         "Pack 1/Product Thumbnails_Line C_May 2026_X.jpg",

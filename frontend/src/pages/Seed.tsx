@@ -139,7 +139,7 @@ function Row({
         {row.status === 'dropped' && <span className={styles.badge}>dropped</span>}
         {row.status === 'merged' && <span className={styles.badge}>merged</span>}
         <span className={`muted ${styles.count}`}>
-          {isCat ? plural(row.files ?? 0, 'file') : plural(row.folder_count, 'folder')}
+          {isCat ? plural(row.files ?? 0, 'file') : `${plural(row.folder_count, 'folder')} · ${plural(row.files ?? 0, 'file')}`}
         </span>
       </div>
       {!isCat && row.examples.length > 0 && (

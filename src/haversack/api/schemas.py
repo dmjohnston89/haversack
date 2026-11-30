@@ -276,7 +276,7 @@ class SeedProposalOut(BaseModel):
     applied_id: int | None
     folders: list[str]  # categories: source folders; empty for creators (only a count is kept)
     folder_count: int  # categories: len(folders); creators: how many folders named them
-    files: int | None  # categories only
+    files: int | None  # categories: files under the folders; creators: files under the folders that named them
     spellings: list[str]  # creators only
     examples: list[str]  # creators only
     source: str | None

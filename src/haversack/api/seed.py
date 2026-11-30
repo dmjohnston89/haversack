@@ -44,7 +44,7 @@ def _out(row: SeedProposal) -> schemas.SeedProposalOut:
         status=row.status, merged_into_id=row.merged_into_id, applied_id=row.applied_id,
         folders=list(data.get("folders", [])) if is_cat else [],
         folder_count=len(data.get("folders", [])) if is_cat else int(data.get("folders", 0)),
-        files=data.get("files", 0) if is_cat else None,
+        files=int(data.get("files", 0)),
         spellings=[] if is_cat else store.spellings(row),
         examples=list(data.get("examples", [])),
         source=data.get("source"),

@@ -122,12 +122,12 @@ def scan(session: Session, config: Config) -> dict:
     for creator in session.scalars(select(Creator).order_by(Creator.id)):
         by_key.setdefault(make_key(creator.name), creator)
     found = [
-        (c.key, c.name, {"spellings": list(c.spellings), "folders": c.folders, "examples": list(c.examples)}, c.source)
+        (c.key, c.name, {"spellings": list(c.spellings), "folders": c.folders, "files": c.files, "examples": list(c.examples)}, c.source)
         for c in propose_creators(_creator_paths(session), rules)
     ]
     mined = {key for key, *_ in found}
     found += [  # existing creators are listed (as confirmed) even when no folder names them
-        (key, creator.name, {"spellings": [creator.name], "folders": 0, "examples": []}, "existing")
+        (key, creator.name, {"spellings": [creator.name], "folders": 0, "files": 0, "examples": []}, "existing")
         for key, creator in by_key.items() if key and key not in mined
     ]
     for key, name, fresh, source in found:

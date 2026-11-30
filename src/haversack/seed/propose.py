@@ -28,6 +28,7 @@ class CreatorCandidate:
     name: str
     spellings: tuple[str, ...]
     folders: int
+    files: int
     examples: tuple[str, ...]
     source: str
 
@@ -106,7 +107,9 @@ def propose_categories(paths: list[str], rules: RuleSet) -> list[CategoryCandida
     ]
 
 
-def propose_creators(paths: list[str], rules: RuleSet, min_folders: int = 2) -> list[CreatorCandidate]:
+def propose_creators(
+    paths: list[str], rules: RuleSet, min_folders: int = 2, min_files: int = 3,
+) -> list[CreatorCandidate]:
     patterns = [e.regex for e in rules.normalize if e.value == "creator_pattern" and e.regex is not None]
     # key -> {source -> set(folder ids)}, plus spellings
     found: dict[str, dict] = {}
@@ -124,14 +127,17 @@ def propose_creators(paths: list[str], rules: RuleSet, min_folders: int = 2) -> 
 
     split = [p.strip("/").split("/") for p in paths if p.strip("/")]
     seen_folders: set[str] = set()
+    folder_files: dict[str, set[str]] = {}  # folder -> distinct file paths beneath it
     dated_children: dict[str, dict[str, bool]] = {}
     for parts in split:
         *dirs, fname = parts
+        path = "/".join(parts)
         m = _THUMBNAIL.match(fname)
         if m:
-            hit(m.group(1), "thumbnail", "/".join(parts))
+            hit(m.group(1), "thumbnail", path)
         for i, seg in enumerate(dirs):
             folder = "/".join(dirs[: i + 1])
+            folder_files.setdefault(folder, set()).add(path)
             if folder in seen_folders:
                 continue
             seen_folders.add(folder)
@@ -156,11 +162,15 @@ def propose_creators(paths: list[str], rules: RuleSet, min_folders: int = 2) -> 
     out = []
     for key, c in found.items():
         ids = set().union(*c["ids"].values())
-        if len(ids) < min_folders:
+        files = set(c["ids"].get("thumbnail", ()))  # a thumbnail id is the file itself, the others are folders
+        for src in ("pattern", "release-parent"):
+            for folder in c["ids"].get(src, ()):
+                files |= folder_files[folder]
+        if len(ids) < min_folders and len(files) < min_files:
             continue
         source = min(c["ids"], key=_SOURCE_ORDER.__getitem__)
         spellings = c["spellings"]
         name = sorted(spellings, key=lambda s: (-spellings[s], s))[0]
         out.append(CreatorCandidate(
-            key, name, tuple(sorted(spellings)), len(ids), tuple(sorted(ids))[:3], source))
+            key, name, tuple(sorted(spellings)), len(ids), len(files), tuple(sorted(ids))[:3], source))
     return sorted(out, key=lambda c: c.key)

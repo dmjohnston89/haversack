@@ -39,7 +39,7 @@ function creator(id: number, name: string, over: Record<string, unknown> = {}) {
     applied_id: null,
     folders: [],
     folder_count: 3,
-    files: null,
+    files: 12,
     spellings: [name],
     examples: [`${name} - 2021-03 - March`],
     source: 'folder',
@@ -128,7 +128,7 @@ describe('Seed page', () => {
     expect(within(screen.getByTestId('cat-Aberrations')).getByText('group')).toBeInTheDocument()
     expect(within(screen.getByTestId('cat-Nothic')).getByText('8 files')).toBeInTheDocument()
     const a = await screen.findByTestId('creator-Creator A')
-    expect(within(a).getByText('3 folders')).toBeInTheDocument()
+    expect(within(a).getByText('3 folders · 12 files')).toBeInTheDocument()
     expect(within(a).getByText(/Creator A - 2021-03 - March/)).toBeInTheDocument()
     expect(within(screen.getByTestId('creator-Line B')).getByText('existing')).toBeInTheDocument()
     expect(screen.getByText('Categories (4 proposed · 1 confirmed)')).toBeInTheDocument()
