@@ -44,6 +44,7 @@
 }
 
 .body input[type='text'],
+.body input[type='search'],
 .body select {
   padding: 0.4rem 0.55rem;
   border: 1px solid var(--border);

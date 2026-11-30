@@ -102,6 +102,11 @@ let listStatus = 200
 let listDetail = 'Owner access required'
 let actionGate: Promise<void> | null = null
 
+const ACCEPTED = [
+  { ...ROWS[0], id: 50, name: 'Behir Deluxe', status: 'accepted' },
+  { ...ROWS[1], id: 51, name: 'Ogre Chief', status: 'accepted' },
+]
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
@@ -138,6 +143,11 @@ function mockApi(role: 'owner' | 'viewer' = 'owner') {
       if (p.startsWith('/api/inbox/')) return json({ ...detail, id: Number(p.split('/').pop()), suggestions: [] })
       if (p === '/api/inbox') {
         if (listStatus !== 200) return json({ detail: listDetail }, listStatus)
+        if (url.searchParams.get('status') === 'accepted') {
+          const q = (url.searchParams.get('q') ?? '').toLowerCase()
+          const items = ACCEPTED.filter((r) => r.name.toLowerCase().includes(q))
+          return json({ total: items.length, page: 1, page_size: 20, items })
+        }
         const min = Number(url.searchParams.get('min_conf') ?? '0')
         const items = ROWS.filter((r) => r.confidence >= min && !gone.has(r.id))
         return json({ total: items.length, page: 1, page_size: 100, items })
@@ -491,6 +501,22 @@ describe('Inbox page: selection, shortcuts and dialogs', () => {
     await waitFor(() =>
       expect(actionBodies()).toEqual([{ action: 'set_field', ids: [1], field: 'creator', value: 'Grimforge Studio' }]),
     )
+  })
+
+  it('merges the open candidate into an accepted model found by search', async () => {
+    wrap(<Inbox />)
+    const panel = await screen.findByRole('region', { name: 'Candidate details' })
+    await userEvent.click(await within(panel).findByRole('button', { name: 'Merge into accepted…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByRole('radio', { name: /Ogre Chief/ })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Merge' })).toBeDisabled()
+    await userEvent.type(within(dialog).getByRole('searchbox', { name: 'Search accepted models' }), 'behir')
+    await waitFor(() => expect(within(dialog).queryByRole('radio', { name: /Ogre Chief/ })).not.toBeInTheDocument())
+    await userEvent.click(await within(dialog).findByRole('radio', { name: /Behir Deluxe/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Merge' }))
+    await waitFor(() => expect(actionBodies()).toEqual([{ action: 'merge', ids: [1], into_id: 50 }]))
+    const searched = calls.filter((c) => c.path === '/api/inbox' && c.query.get('status') === 'accepted')
+    expect(searched.at(-1)?.query.get('q')).toBe('behir')
   })
 
   it('disables the detail panel buttons until an action settles', async () => {
