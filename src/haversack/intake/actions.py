@@ -376,6 +376,12 @@ def _resuggest(session: Session, model: Model) -> None:
         suggest_for(session, model, active_rules(session))
 
 
+def _owner_support(vf: VariantFile) -> None:
+    """The owner set this file's support: no rule or twin decided it any more (it now counts as a source)."""
+    vf.support_rule_id = None
+    vf.support_twin_id = None
+
+
 def _variant_for(session: Session, model_id: int, support: str, scale_mm, edition, cache: dict) -> Variant:
     """The model's variant for (support, scale, edition), matched as grouping does (no edition = "full");
     a new one keeps the edition exactly as given."""
@@ -497,11 +503,14 @@ def set_support(session: Session, model_id: int, variant_id: int, support: str) 
                     session.delete(vf)
                 else:
                     vf.variant_id = dest.id
+                    _owner_support(vf)
                     have.add(vf.file_id)
             session.flush()
             session.delete(variant)
         else:
             variant.support = support
+            for vf in session.scalars(select(VariantFile).where(VariantFile.variant_id == variant.id)):
+                _owner_support(vf)
         session.flush()
     b.correct(model.id, field="support", before={"variant_id": variant.id, "support": before},
               after={"support": support})
@@ -540,6 +549,7 @@ def set_file_support(session: Session, model_id: int, file_ids, support: str) ->
             session.delete(vf)
         else:
             vf.variant_id = dest.id
+            _owner_support(vf)
         moved.append(vf.file_id)
         session.flush()
     for v in variants.values():
@@ -659,7 +669,9 @@ def accept_add_files(session: Session, suggestion_id: int) -> int:
                 v = _variant_for(session, model.id, entry.get("support", "unknown"), entry.get("scale_mm"),
                                  entry.get("edition"), cache)
             session.add(VariantFile(variant_id=v.id, file_id=f["file_id"], part=f.get("part"),
-                                    format=f.get("format"), location_id=f.get("location_id")))
+                                    format=f.get("format"), location_id=f.get("location_id"),
+                                    support_rule_id=f.get("support_rule_id"),
+                                    support_twin_id=f.get("support_twin_id")))
             placed.add(f["file_id"])
             added.append(f["file_id"])
     s.status = "accepted"

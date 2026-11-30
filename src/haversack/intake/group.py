@@ -22,9 +22,12 @@ from haversack.config import Config, InboxScope
 from haversack.db.models import (
     Correction, InboxBatch, Location, Model, SourceRoot, Suggestion, Variant, VariantFile,
 )
-from haversack.intake.analyze import Analyzer, PathInfo, scope_root_part, scope_skip
-from haversack.intake.rules import active_rules
-from haversack.intake.suggest import NAME_SEGMENT, NAME_STEM, explain, rule_labels, source_ids, suggest_for
+from haversack.intake.analyze import Analyzer, PathInfo, scope_root_part, scope_skip, split_scope_key
+from haversack.intake.rules import RuleSet, active_rules
+from haversack.intake.suggest import (
+    NAME_SEGMENT, NAME_STEM, explain, infer_print_type, rule_labels, source_ids, suggest_for,
+)
+from haversack.intake.twins import TwinFile, infer_twin_support, twin_key
 from haversack.sources.readonly import is_junk
 
 logger = logging.getLogger("haversack.group")
@@ -89,13 +92,111 @@ def _variant_key(info: PathInfo) -> tuple:
     return (t.support, t.scale_mm, t.edition)
 
 
-def _attach(session: Session, model: Model, members: list[tuple[Location, PathInfo]], stats: GroupStats) -> None:
+Members = list[tuple[Location, PathInfo]]
+Inferred = dict[int, tuple[str, int, int]]  # location id -> (support, rule id, twin file id)
+Infer = Callable[[Model | None, Members], Inferred]
+TWIN_OPS = ("support_twin", "support_twin_mirror")
+
+
+def _path_text(info: PathInfo) -> str:
+    return " / ".join([*(s.raw for s in info.segs), info.filename])
+
+
+def _pinned_print_type(model: Model | None) -> str | None:
+    """The print type the owner settled: a pinned field, or the value an accepted model carries."""
+    if model is None or model.print_type is None:
+        return None
+    if "print_type" in (model.pinned_fields or []) or model.status == "accepted":
+        return model.print_type
+    return None
+
+
+def _model_skip(model: Model, loc: Location, roots: dict[int, str]) -> int:
+    """Leading loose folders of `loc` that the scope prefix in the model's key covers (as `compute` does)."""
+    root_part = split_scope_key(model.scope_key or "")[0]
+    name = roots.get(loc.root_id, "")
+    return scope_skip(root_part[len(name) + 1:] if root_part.startswith(name + "/") else "")
+
+
+def _model_files(session: Session, model: Model | None, analyzer: Analyzer):
+    """(VariantFile, Variant, Location, PathInfo) of the files already placed in `model`."""
+    if model is None or model.id is None:
+        return []
+    rows = session.execute(
+        select(VariantFile, Variant, Location)
+        .join(Variant, Variant.id == VariantFile.variant_id)
+        .join(Location, Location.id == VariantFile.location_id)
+        .where(Variant.model_id == model.id)
+        .order_by(Location.id)
+    ).all()
+    if not rows:
+        return []
+    roots = {r.id: r.name for r in session.scalars(select(SourceRoot))}
+    return [(vf, v, loc, analyzer.analyze(loc, _model_skip(model, loc, roots))) for vf, v, loc in rows]
+
+
+def _support_inference(
+    session: Session, model: Model | None, members: Members, analyzer: Analyzer, rules: RuleSet,
+    ids: dict[str, int],
+) -> Inferred:
+    """Support states for new `members` inferred from labelled twins in the model (twins.py).
+
+    Files already in the model never move; they only serve as twins. One labelled by its name or by
+    the owner (no recorded rule) counts; one labelled by a twin rule does not, so labels never chain.
+    FDM models are skipped: a pinned fdm print type, or fdm inferred when none is pinned.
+    """
+    pinned = _pinned_print_type(model)
+    if pinned == "fdm":
+        return {}
+    existing = _model_files(session, model, analyzer)
+    if pinned is None:
+        files = [(vf.format or loc.ext, v.support, _path_text(info)) for vf, v, loc, info in existing]
+        files += [(info.tokens.format or loc.ext, info.tokens.support, _path_text(info)) for loc, info in members]
+        if infer_print_type(files, rules, ids).value == "fdm":
+            return {}
+    twin_rules = {ids[op] for op in TWIN_OPS if op in ids}
+    twins: list[TwinFile] = []
+    file_of: dict[int, int] = {}  # ref -> file id; placed files use -VariantFile.id, members their location id
+    for vf, v, loc, info in existing:
+        file_of[-vf.id] = vf.file_id
+        twins.append(TwinFile(
+            ref=-vf.id, file_id=vf.file_id, key=twin_key(info, loc.ext, rules),
+            label=v.support if v.support != "unknown" else None,
+            source=vf.support_rule_id not in twin_rules,  # NULL (owner edit, older rows) is a source
+        ))
+    for loc, info in members:
+        file_of[loc.id] = loc.file_id
+        support = info.tokens.support
+        twins.append(TwinFile(
+            ref=loc.id, file_id=loc.file_id, key=twin_key(info, loc.ext, rules),
+            label=support if support != "unknown" else None, source=True,
+        ))
+    member_refs = {loc.id for loc, _ in members}
+    out: Inferred = {}
+    for ref, hit in infer_twin_support(twins).items():
+        rule_id = ids.get(hit.rule)
+        if ref in member_refs and rule_id is not None:  # every recorded inference carries a rule id
+            out[ref] = (hit.support, rule_id, file_of[hit.twin_ref])
+    return out
+
+
+def _placement(loc: Location, info: PathInfo, inferred: Inferred) -> tuple[tuple, int | None, int | None]:
+    """A new member's variant key and its recorded support source (rule id, twin file id)."""
+    hit = inferred.get(loc.id)
+    if hit is None:
+        return _variant_key(info), info.tokens.support_rule, None
+    support, rule_id, twin_id = hit
+    return (support, info.tokens.scale_mm, info.tokens.edition), rule_id, twin_id
+
+
+def _attach(session: Session, model: Model, members: Members, stats: GroupStats, infer: Infer) -> None:
+    inferred = infer(model, members)  # before the members are added, so they are not taken as placed files
     variants = {
         (v.support, v.scale_mm, v.edition or "full"): v
         for v in session.scalars(select(Variant).where(Variant.model_id == model.id).order_by(Variant.id))
     }
     for loc, info in members:
-        key = _variant_key(info)
+        key, rule_id, twin_id = _placement(loc, info, inferred)
         variant = variants.get(key)
         if variant is None:
             variant = variants[key] = Variant(model_id=model.id, support=key[0], scale_mm=key[1], edition=key[2])
@@ -103,18 +204,21 @@ def _attach(session: Session, model: Model, members: list[tuple[Location, PathIn
             session.flush()
         session.add(VariantFile(
             variant_id=variant.id, file_id=loc.file_id, part=info.tokens.part,
-            format=info.tokens.format, location_id=loc.id,
+            format=info.tokens.format, location_id=loc.id, support_rule_id=rule_id, support_twin_id=twin_id,
         ))
         stats.files_grouped += 1
     session.flush()
 
 
-def _add_files_value(members: list[tuple[Location, PathInfo]]) -> dict:
+def _add_files_value(model: Model, members: Members, infer: Infer) -> dict:
+    inferred = infer(model, members)
     by_variant: dict[tuple, list[dict]] = defaultdict(list)
     for loc, info in members:
-        by_variant[_variant_key(info)].append(
-            {"file_id": loc.file_id, "location_id": loc.id, "part": info.tokens.part, "format": info.tokens.format}
-        )
+        key, rule_id, twin_id = _placement(loc, info, inferred)
+        by_variant[key].append({
+            "file_id": loc.file_id, "location_id": loc.id, "part": info.tokens.part, "format": info.tokens.format,
+            "support_rule_id": rule_id, "support_twin_id": twin_id,
+        })
     return {
         "file_ids": sorted(loc.file_id for loc, _ in members),
         "variants": [
@@ -125,14 +229,13 @@ def _add_files_value(members: list[tuple[Location, PathInfo]]) -> dict:
 
 
 def _suggest_add_files(
-    session: Session, model: Model, members: list[tuple[Location, PathInfo]], rule_id: int | None,
-    stats: GroupStats,
+    session: Session, model: Model, members: Members, rule_id: int | None, stats: GroupStats, infer: Infer,
 ) -> None:
     """One pending add_files suggestion for an accepted model, replacing a different pending one.
 
     A file set the owner already rejected for this model is not suggested again.
     """
-    value = _add_files_value(members)
+    value = _add_files_value(model, members, infer)
     n = len(value["file_ids"])
     text = explain(
         f'Add {n} file{"s" if n != 1 else ""} to accepted model "{model.name}": same model name and prefix',
@@ -227,7 +330,8 @@ def group_scope(
         logger.warning("inbox scope %r: root not indexed yet", scope.root)
         return stats
     rules = active_rules(session)
-    add_files_rule = source_ids(session, rules).get("add_files")
+    ids = source_ids(session, rules)
+    add_files_rule = ids.get("add_files")
     prefix = scope.prefix.strip("/")
     root_part = scope_root_part(scope.root, prefix)
     live = (Location.root_id == root.id, Location.missing.is_(False), Location.kind.in_(GROUP_KINDS))
@@ -262,6 +366,10 @@ def group_scope(
     }
     analyzer = Analyzer(rules, lambda i: archives.get(i) or session.get(Location, i))
     skip = scope_skip(prefix)
+
+    def infer(model: Model | None, members: Members) -> Inferred:
+        return _support_inference(session, model, members, analyzer, rules, ids)
+
     groups: dict[str, list[tuple[Location, PathInfo]]] = defaultdict(list)
     for file_id, loc in best.items():
         if file_id in placed:
@@ -296,7 +404,7 @@ def group_scope(
                 if merges is None and any(m.status == "ignored" for m in existing.get(key, [])):
                     merges = merge_targets(session)
                 _place(session, key, members, existing.get(key, []), merges or {}, rules, add_files,
-                       fresh_add_files, stats)
+                       fresh_add_files, stats, infer)
             if monotonic() - started >= COMMIT_SECONDS:
                 break
         session.commit()
@@ -313,10 +421,10 @@ def group_scope(
         if not members:
             fresh_add_files.discard(target.id)
         elif target.status == "accepted":
-            _suggest_add_files(session, target, members, add_files_rule, stats)
+            _suggest_add_files(session, target, members, add_files_rule, stats, infer)
         elif target.status == "candidate":  # accepted no longer (an undo): its files join it as usual
             fresh_add_files.discard(target.id)
-            _attach(session, target, members, stats)
+            _attach(session, target, members, stats, infer)
             suggest_for(session, target, rules)
             stats.candidates_updated += 1
         else:
@@ -330,7 +438,7 @@ def group_scope(
 
 def _place(
     session: Session, key: str, members: list[tuple[Location, PathInfo]], models: list[Model],
-    merges: dict[int, int], rules, add_files: dict, fresh_add_files: set[int], stats: GroupStats,
+    merges: dict[int, int], rules, add_files: dict, fresh_add_files: set[int], stats: GroupStats, infer: Infer,
 ) -> None:
     """Put one key's new files where they belong, by the (just re-read) status of its models."""
     models = sorted(models, key=lambda m: (_STATUS_ORDER.get(m.status, 9), m.id))
@@ -342,14 +450,14 @@ def _place(
         target = Model(name=first.name_display, status="candidate", scope_key=key, pinned_fields=[])
         session.add(target)
         session.flush()
-        _attach(session, target, members, stats)
+        _attach(session, target, members, stats, infer)
         suggest_for(session, target, rules)
         stats.candidates_new += 1
     elif target.status == "accepted":
         add_files.setdefault(target.id, (target, []))[1].extend(members)  # one suggestion per model
         fresh_add_files.add(target.id)
     elif target.status == "candidate":
-        _attach(session, target, members, stats)
+        _attach(session, target, members, stats, infer)
         suggest_for(session, target, rules)
         stats.candidates_updated += 1
     # an ignored model is left alone, and its new files stay out of the inbox
