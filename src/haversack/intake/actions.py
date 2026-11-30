@@ -614,6 +614,25 @@ def ignore(session: Session, ids) -> int:
     return b.finish()
 
 
+def fill_thumbnails(session: Session, picks: dict[int, int]) -> tuple[int | None, int]:
+    """Set the thumbnail of accepted models that have none, to the file picked for each (a 3MF with
+    an embedded preview). Models with a thumbnail, and non-accepted ones, are left alone.
+    Returns (batch id or None when nothing changed, models filled); undo clears them again."""
+    _begin(session)
+    ids = sorted(int(i) for i in picks)
+    models = [m for chunk in _chunks(ids) for m in session.scalars(
+        select(Model).where(Model.id.in_(chunk), Model.status == "accepted", Model.thumbnail_file_id.is_(None))
+    )]
+    if not models:
+        return None, 0
+    b = _Batch(session, "fill_thumbnail", [m.id for m in models], ("model",))
+    for model in models:
+        model.thumbnail_file_id = int(picks[model.id])
+        b.correct(model.id, field="thumbnail", before=None, after=model.thumbnail_file_id)
+    session.flush()
+    return b.finish(), len(models)
+
+
 def accept_add_files(session: Session, suggestion_id: int) -> int:
     """Attach a pending add_files suggestion's files to its accepted model, placed as suggested."""
     _begin(session)

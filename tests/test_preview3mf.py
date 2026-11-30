@@ -86,3 +86,61 @@ def test_content_route_serves_the_embedded_preview(env):
         assert r.headers["x-content-type-options"] == "nosniff"
         assert c.get(f"/api/files/{_file_id(env, 'Bare.3mf')}/content").status_code == 404
         assert c.get(f"/api/files/{_file_id(env, 'Goblin.stl')}/content").status_code == 404
+
+
+def _accepted_layout(env):
+    env.add({
+        "Spacers.3mf": _3mf({"Metadata/thumbnail.png": PNG}),
+        "Bare.3mf": _3mf({}),
+        "Box/Box.3mf": _3mf({"Metadata/thumbnail.png": PNG + b"box"}),
+        "Box/Box.png": PNG + b"real-image",
+        "Waiting.3mf": _3mf({"Metadata/thumbnail.png": PNG + b"wait"}),
+    }).index()
+    env.group()
+    by_name = {m.name: m for m in env.models()}
+    for name in ("Spacers", "Bare", "Box"):
+        model = by_name[name]
+        model.status = "accepted"
+        model.thumbnail_file_id = _file_id(env, "Box/Box.png") if name == "Box" else None
+    env.session.commit()
+    return by_name
+
+
+def test_fill_thumbnails_sets_only_empty_accepted_and_undoes(env):
+    from haversack.intake import actions
+    by_name = _accepted_layout(env)
+    spacers = _file_id(env, "Spacers.3mf")
+    picks = {by_name["Spacers"].id: spacers, by_name["Box"].id: _file_id(env, "Box/Box.3mf"),
+             by_name["Waiting"].id: _file_id(env, "Waiting.3mf")}
+    batch, n = actions.fill_thumbnails(env.session, picks)
+    env.session.commit()
+    assert n == 1 and batch is not None
+    assert by_name["Spacers"].thumbnail_file_id == spacers
+    assert by_name["Box"].thumbnail_file_id == _file_id(env, "Box/Box.png")  # kept
+    assert by_name["Waiting"].thumbnail_file_id is None  # a candidate: suggestions handle it
+    actions.undo_last(env.session)
+    env.session.commit()
+    env.session.refresh(by_name["Spacers"])
+    assert by_name["Spacers"].thumbnail_file_id is None
+    assert actions.fill_thumbnails(env.session, {}) == (None, 0)
+
+
+def test_cli_fill_thumbnails_uses_only_3mfs_with_a_preview(env, tmp_path):
+    from typer.testing import CliRunner
+
+    from haversack.cli import app as cli_app
+    by_name = _accepted_layout(env)
+    env.session.close()
+    cfg = tmp_path / "haversack.toml"
+    cfg.write_text(
+        f'data_dir = "{env.cfg.data_dir.as_posix()}"\n'
+        f'[[roots]]\nname = "imp"\npath = "{env.src.as_posix()}"\nkind = "import"\n'
+    )
+    result = CliRunner().invoke(cli_app, ["inbox", "fill-thumbnails", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "Backup:" in result.output and "Filled 1 thumbnail(s)" in result.output
+    env.session.expire_all()
+    assert env.session.get(type(by_name["Spacers"]), by_name["Spacers"].id).thumbnail_file_id == _file_id(env, "Spacers.3mf")
+    assert env.session.get(type(by_name["Bare"]), by_name["Bare"].id).thumbnail_file_id is None
+    again = CliRunner().invoke(cli_app, ["inbox", "fill-thumbnails", "--config", str(cfg)])
+    assert "Filled 0 thumbnail(s)" in again.output

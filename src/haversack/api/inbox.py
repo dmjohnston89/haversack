@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 from haversack.api import schemas
 from haversack.api.auth import require_owner
 from haversack.api.routes import SessionDep
-from haversack.archives.paths import cache_dir, member_cache_path
 from haversack.db.models import (
     Creator, File, Job, Location, Model, Release, SourceRoot, Suggestion, Variant, VariantFile,
 )
@@ -28,7 +27,8 @@ from haversack.intake.preview3mf import embedded_preview
 from haversack.intake.rules import active_rules
 from haversack.intake.stats import inbox_stats
 from haversack.jobs.queue import enqueue
-from haversack.sources.readonly import fs_path, open_ro
+from haversack.sources.locate import file_paths
+from haversack.sources.readonly import open_ro
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_owner)])
 
@@ -380,34 +380,6 @@ def inbox_regroup(session: SessionDep) -> Job:
 # --- image bytes for thumbnails ------------------------------------------------------------------
 
 
-def _inside(path: Path, base: Path) -> Path | None:
-    """`path` resolved (symlinks followed) if it is a regular file inside `base`, else None."""
-    try:
-        real = Path(os.path.realpath(path))
-        base_real = Path(os.path.realpath(base))
-    except OSError:
-        return None
-    if not real.is_relative_to(base_real) or not os.path.isfile(fs_path(real)):
-        return None
-    return real
-
-
-def _source_path(request: Request, session: Session, loc: Location) -> Path | None:
-    config = request.app.state.config
-    if loc.member_path is not None:  # confined to its own archive's cache folder
-        cached = member_cache_path(session, config, loc)
-        parent = session.get(Location, loc.archive_location_id) if loc.archive_location_id else None
-        archive = session.get(File, parent.file_id) if parent is not None and parent.file_id else None
-        if cached is None or archive is None:
-            return None
-        return _inside(cached, cache_dir(config, archive.hash))
-    root = session.get(SourceRoot, loc.root_id)
-    if root is None or not root.enabled:
-        return None
-    base = Path(root.path)
-    return _inside(base.joinpath(*loc.rel_path.split("/")), base)
-
-
 def _stream(path: Path) -> Iterator[bytes]:
     with open_ro(path) as fh:
         while chunk := fh.read(_CHUNK):
@@ -417,25 +389,13 @@ def _stream(path: Path) -> Iterator[bytes]:
 _IMAGE_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"}
 
 
-def _paths(request: Request, session: Session, f: File) -> Iterator[Path]:
-    locs = session.scalars(
-        select(Location)
-        .where(Location.file_id == f.id, Location.missing.is_(False))
-        .order_by(Location.is_leftover, Location.priority.desc(), Location.id)
-    ).all()
-    for loc in locs:
-        path = _source_path(request, session, loc)
-        if path is not None:
-            yield path
-
-
 @router.get("/files/{file_id}/content")
 def file_content(file_id: int, request: Request, session: SessionDep) -> Response:
     """An image file's bytes, or for a 3MF project the preview image stored inside it."""
     f = session.get(File, file_id)
     ext = (f.ext or "").lower() if f is not None else ""
     if f is not None and ext == "3mf":
-        for path in _paths(request, session, f):
+        for path in file_paths(session, request.app.state.config, f):
             try:
                 with open_ro(path) as fh:
                     found = embedded_preview(fh)
@@ -448,6 +408,6 @@ def file_content(file_id: int, request: Request, session: SessionDep) -> Respons
     media = IMAGE_TYPES.get(ext)
     if f is None or f.kind != "image" or media is None:
         raise HTTPException(404, "no such image")
-    for path in _paths(request, session, f):
+    for path in file_paths(session, request.app.state.config, f):
         return StreamingResponse(_stream(path), media_type=media, headers=_IMAGE_HEADERS)
     raise HTTPException(404, "image not available")
