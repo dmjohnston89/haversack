@@ -254,3 +254,27 @@ def test_pose_folders_sharing_a_first_word_are_one_creature(taxonomy, rules):
 def test_distinct_creatures_in_a_habitat_stay_apart(taxonomy, rules):
     _, creatures = mapped(["Monsters/Bog/Toad/t.stl", "Monsters/Bog/Lizardfolk/l.stl"], taxonomy, rules)
     assert len(creatures) == 2
+
+
+def test_files_subfolder_rolls_up_to_its_model(taxonomy, rules):
+    folders, creatures = mapped(
+        ["Pack/Bugbears 2025 - 123/files/a.stl", "Pack/Bugbears 2025 - 123/files/b.stl",
+         "Pack/Needle Blight - 456/files/n.stl"], taxonomy, rules)
+    assert {c.name for c in creatures.values()} == {"Bugbears", "Needle Blight"}
+    bugbears = creatures[f"{CREATURES}/goblinoids & orcs/bugbears"]
+    assert bugbears.folders == ("Pack/Bugbears 2025 - 123",) and bugbears.files == 2
+    assert {p: f.target_key for p, f in folders.items()} == {
+        "Pack/Bugbears 2025 - 123": f"{CREATURES}/goblinoids & orcs/bugbears",
+        "Pack/Needle Blight - 456": f"{CREATURES}/plants, fungi & oozes/needle blight"}
+
+
+def test_files_folder_inside_a_creature_folder(taxonomy, rules):
+    _, creatures = mapped(["Monsters/Behir/files/b.stl", "Monsters/Behir/images/b.stl"], taxonomy, rules)
+    assert set(creatures) == {f"{CREATURES}/monstrosities/behir"}
+
+
+def test_a_noise_named_folder_is_never_a_creature(taxonomy, rules):
+    folders, creatures = mapped(["Monsters/Undead/files/z.stl", "Monsters/Undead/Zombie/z.stl"], taxonomy, rules)
+    assert set(creatures) == {f"{CREATURES}/undead/zombie"}
+    assert "Monsters/Undead/files" not in folders  # its meshes fall under the Undead row
+    assert folders["Monsters/Undead"].target_key == f"{CREATURES}/undead"
