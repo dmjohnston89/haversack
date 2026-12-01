@@ -77,7 +77,8 @@ def node_key(path: str) -> str:
 
 
 _VARIANT_NOISE = re.compile(
-    r"(?i)^(?:\d+|[a-z]|lv|lvl|level|l\d+|lvl?\d+|level\d+|stls?|obj|3mf|pre|presupported|supported|unsupported"
+    r"(?i)^(?:\d+|[a-z]|lv|lvl|level|l\d+|lvl?\d+|level\d+|stls?|obj|3mf|files?|images?|renders?|pre|presupported"
+    r"|supported|unsupported"
     r"|tiny|small|medium|large|huge|gargantuan)$")
 
 
@@ -154,7 +155,9 @@ def map_curated(
         m = taxonomy.classify(name(folder))
         node, phrase = m if m else (None, None)
         sub = children(folder) if depth(folder) < _MAX_DEPTH else []
-        if node is not None and (node == CREATURES or is_family(node)) and sub:
+        if node is not None and is_family(node) and sub and noise_only(sub):
+            creature_or_container(folder, node)  # one model packaged in "files"/"images" sub-folders
+        elif node is not None and (node == CREATURES or is_family(node)) and sub:
             row(folder, node_key(node), phrase)
             for child in sub:
                 creature_or_container(child, node)
@@ -184,6 +187,14 @@ def map_curated(
         firsts = {b[0].lower() for b in bases if b}
         return len(firsts) <= 1
 
+    def noise_only(folders: list[str]) -> bool:
+        """Every folder's name is only variant or packaging noise ("files", "images", "A", "obj")."""
+        for c in folders:
+            seg = analyzer.seg(name(c), None, "")
+            if base_words(seg.display, seg.key):
+                return False
+        return True
+
     def creature_or_container(folder: str, family: str) -> None:
         m = taxonomy.classify(name(folder))
         path, phrase = m if m else (None, None)
@@ -206,7 +217,7 @@ def map_curated(
         fam = path if own else family
         seg = analyzer.seg(name(folder), None, "")
         cname = creature_name(seg.display, seg.key)
-        if not make_key(cname):
+        if not make_key(cname) or not base_words(seg.display, seg.key):  # "files", "A": never a creature
             row(folder, node_key(fam), phrase if own else None)
             return
         key = f"{node_key(fam)}/{make_key(cname)}"
