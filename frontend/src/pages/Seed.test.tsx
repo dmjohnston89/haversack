@@ -131,6 +131,7 @@ function wrap() {
 }
 
 const patches = () => calls.filter((c) => c.method === 'PATCH')
+const edit = async (row: HTMLElement, name: string) => userEvent.click(within(row).getByRole('button', { name: `Edit ${name}` }))
 
 describe('Seed page', () => {
   beforeEach(mockApi)
@@ -139,6 +140,8 @@ describe('Seed page', () => {
   it('shows where a nested category sits and collapses a branch', async () => {
     wrap()
     const nothic = await screen.findByTestId('cat-Nothic')
+    expect(within(nothic).queryByText('in Monsters › Aberrations')).toBeNull()
+    await edit(nothic, 'Nothic')
     expect(within(nothic).getByText('in Monsters › Aberrations')).toBeInTheDocument()
     expect(within(screen.getByTestId('cat-Monsters')).getByText('2 inside')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Collapse Monsters' }))
@@ -183,6 +186,7 @@ describe('Seed page', () => {
   it('renames inline', async () => {
     wrap()
     const row = await screen.findByTestId('cat-Nothic')
+    await edit(row, 'Nothic')
     await userEvent.click(within(row).getByRole('button', { name: 'Rename' }))
     const input = within(row).getByRole('textbox', { name: 'New name' })
     await userEvent.clear(input)
@@ -204,6 +208,7 @@ describe('Seed page', () => {
   it('moves a category, changes its role, and adds an alias', async () => {
     wrap()
     const row = await screen.findByTestId('cat-Behir')
+    await edit(row, 'Behir')
     await userEvent.selectOptions(within(row).getByRole('combobox', { name: 'Move Behir under' }), 'Minis')
     await waitFor(() => expect(patches()).toHaveLength(1))
     expect(patches()[0].body).toEqual({ parent_id: 5 })
@@ -220,6 +225,7 @@ describe('Seed page', () => {
   it('drops a row', async () => {
     wrap()
     const row = await screen.findByTestId('cat-Minis')
+    await edit(row, 'Minis')
     await userEvent.click(within(row).getByRole('button', { name: 'Drop' }))
     await waitFor(() => expect(patches()).toHaveLength(1))
     expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/5', body: { status: 'dropped' } })
@@ -280,6 +286,8 @@ describe('Seed page', () => {
   it('shows keywords and the folder count, and expands the mapped folders', async () => {
     wrap()
     const row = await screen.findByTestId('cat-Behir')
+    expect(within(row).queryByText('wyrm')).toBeNull()
+    await edit(row, 'Behir')
     expect(within(row).getByText('wyrm')).toBeInTheDocument()
     const toggle = await within(row).findByRole('button', { name: '2 folders' })
     expect(within(row).queryByText('Monsters/Behir')).toBeNull()
@@ -335,6 +343,7 @@ describe('Seed page', () => {
   it('adds and removes a keyword', async () => {
     wrap()
     const row = await screen.findByTestId('cat-Behir')
+    await edit(row, 'Behir')
     await userEvent.click(within(row).getByRole('button', { name: 'Keywords…' }))
     await userEvent.type(within(row).getByRole('textbox', { name: 'New keyword' }), 'worm{Enter}')
     await waitFor(() => expect(patches()).toHaveLength(1))
@@ -342,5 +351,19 @@ describe('Seed page', () => {
     await userEvent.click(within(row).getByRole('button', { name: 'Remove keyword wyrm' }))
     await waitFor(() => expect(patches()).toHaveLength(2))
     expect(patches()[1]).toMatchObject({ path: '/api/seed/proposals/4', body: { remove_keyword: 'wyrm' } })
+  })
+
+  it('finds a folder anywhere and shows where it maps', async () => {
+    wrap()
+    await screen.findByTestId('cat-Behir')
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find a folder or category' }), 'behir')
+    const results = screen.getByRole('region', { name: 'Search results' })
+    const hit = within(results).getByTestId('folder-Monsters/Behir')
+    expect(within(hit).getByText('→ Monsters › Behir')).toBeInTheDocument()
+    expect(within(results).getByText('Monsters › Behir')).toBeInTheDocument()
+    await userEvent.click(within(hit).getByRole('button', { name: 'Map to…' }))
+    await userEvent.click(within(hit).getByRole('checkbox', { name: 'Minis' }))
+    await waitFor(() => expect(patches()).toHaveLength(1))
+    expect(patches()[0]).toMatchObject({ path: '/api/seed/proposals/20', body: { parent_id: 5 } })
   })
 })

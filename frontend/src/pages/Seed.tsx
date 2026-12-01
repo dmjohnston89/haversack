@@ -111,12 +111,25 @@ function InlineInput({ label, initial, onSave, onCancel }: { label: string; init
   )
 }
 
-function FolderItem({ folder, options, patch, busy }: { folder: SeedProposal; options: PickerOption[]; patch: Patch; busy: boolean }) {
+function FolderItem({
+  folder,
+  options,
+  patch,
+  busy,
+  where,
+}: {
+  folder: SeedProposal
+  options: PickerOption[]
+  patch: Patch
+  busy: boolean
+  where?: string
+}) {
   const [open, setOpen] = useState(false)
   return (
     <li className={styles.folder} data-testid={`folder-${folder.key}`}>
       <span className={styles.name}>{folder.key}</span>
       {folder.remap && <span className={styles.badge}>{`needs re-map (was ${folder.remap})`}</span>}
+      {where !== undefined && <span className={`muted ${styles.where}`}>{`→ ${where}`}</span>}
       <span className={`muted ${styles.count}`}>{plural(folder.files ?? 0, 'file')}</span>
       <button type="button" disabled={busy} aria-expanded={open} onClick={() => setOpen(!open)}>
         Map to…
@@ -162,7 +175,9 @@ function Row({
 }) {
   const [mode, setMode] = useState<'rename' | 'alias' | 'keyword' | null>(null)
   const [showFolders, setShowFolders] = useState(false)
+  const [editing, setEditing] = useState(false)
   const isCat = row.kind === 'category'
+  const details = !isCat || editing // a category shows one line until Edit is clicked
   const candidates = all.filter((r) => r.id !== row.id && !HIDDEN.has(r.status))
   const parents = isCat ? candidates.filter((r) => !descendants(all, row.id).has(r.id)) : []
   const close = () => setMode(null)
@@ -203,6 +218,7 @@ function Row({
         <strong className={styles.name}>{row.name}</strong>
         {isCat && row.role === 'group' && <span className={styles.badge}>group</span>}
         {isCat && kids > 0 && <span className={`muted ${styles.kids}`}>{`${kids} inside`}</span>}
+        {isCat && row.keywords.length > 0 && <span className={`muted ${styles.kids}`}>{plural(row.keywords.length, 'keyword')}</span>}
         {!isCat && row.source && <span className={styles.badge}>{row.source}</span>}
         {row.status === 'dropped' && <span className={styles.badge}>dropped</span>}
         {row.status === 'merged' && <span className={styles.badge}>merged</span>}
@@ -214,11 +230,16 @@ function Row({
             {plural(folders.length, 'folder')}
           </button>
         )}
+        {isCat && !HIDDEN.has(row.status) && (
+          <button type="button" aria-expanded={editing} aria-label={`Edit ${row.name}`} onClick={() => setEditing(!editing)}>
+            {editing ? 'Done' : 'Edit'}
+          </button>
+        )}
       </div>
-      {isCat && depth > 0 && row.parent_id !== null && (
+      {isCat && editing && depth > 0 && row.parent_id !== null && (
         <div className={`muted ${styles.trail}`}>{`in ${pathOf(all, row.parent_id)}`}</div>
       )}
-      {isCat && row.keywords.length > 0 && (
+      {isCat && editing && row.keywords.length > 0 && (
         <div className={styles.chips}>
           {row.keywords.map((k) => (
             <span key={k} className={styles.chip}>
@@ -240,7 +261,7 @@ function Row({
       {!isCat && row.examples.length > 0 && (
         <div className={`muted ${styles.examples}`}>{row.examples.map((e) => `"${e}"`).join(', ')}</div>
       )}
-      {!HIDDEN.has(row.status) && (
+      {details && !HIDDEN.has(row.status) && (
         <div className={styles.actions}>
           {mode === 'rename' ? (
             <InlineInput label="New name" initial={row.name} onSave={(name) => done({ name })} onCancel={close} />
@@ -351,6 +372,8 @@ export default function Seed() {
   const shownCats = catRows.filter((r) => showDropped || !HIDDEN.has(r.status))
   const shownCreators = creatorRows.filter((r) => showDropped || !HIDDEN.has(r.status)).sort(byName)
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set())
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
   const tree = useMemo(() => flatten(shownCats), [shownCats])
   const visible = useMemo(() => flatten(shownCats, collapsed), [shownCats, collapsed])
   const toggle = (id: number) =>
@@ -383,6 +406,13 @@ export default function Seed() {
     }
     return m
   }, [folderRows])
+
+  const pathById = useMemo(() => new Map(options.map((o) => [o.id, o.path])), [options])
+  const foundFolders = useMemo(
+    () => (q ? folderRows.filter((f) => f.key.toLowerCase().includes(q)).sort((a, b) => a.key.localeCompare(b.key)) : []),
+    [folderRows, q],
+  )
+  const foundCats = useMemo(() => (q ? options.filter((o) => o.path.toLowerCase().includes(q)) : []), [options, q])
 
   const fail = (err: unknown) => setToast({ text: err instanceof Error ? err.message : String(err), error: true })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['seed'] })
@@ -467,6 +497,40 @@ export default function Seed() {
               Collapse all
             </button>
           </div>
+          <input
+            type="search"
+            className={styles.search}
+            aria-label="Find a folder or category"
+            placeholder="Find a folder or category…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {q && (
+            <div className={styles.results} role="region" aria-label="Search results">
+              {foundFolders.length + foundCats.length === 0 && <p className="muted">Nothing matches.</p>}
+              {foundCats.length > 0 && (
+                <ul className={styles.catHits}>
+                  {foundCats.map((o) => (
+                    <li key={o.id}>{o.path}</li>
+                  ))}
+                </ul>
+              )}
+              {foundFolders.length > 0 && (
+                <ul className={styles.folders}>
+                  {foundFolders.map((f) => (
+                    <FolderItem
+                      key={f.id}
+                      folder={f}
+                      options={options}
+                      patch={patch}
+                      busy={busy}
+                      where={f.mapped_to != null ? (pathById.get(f.mapped_to) ?? '?') : 'Unsorted'}
+                    />
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {unsorted.length > 0 && (
             <div className={styles.unsorted} role="region" aria-label="Unsorted">
               <h3>{`Unsorted (${unsorted.length})`}</h3>
