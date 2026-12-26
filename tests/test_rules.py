@@ -121,7 +121,10 @@ def test_disabled_rules_excluded_and_aliases_loaded(session):
     session.commit()
     rs = active_rules(session)
     assert off.id not in {e.rule_id for e in rs.noise_tokens}
-    assert [(a.rule_id, a.creator) for a in rs.aliases] == [(alias.id, "Example Miniatures")]
+    # The seed alias sorts ahead of the builtin studio aliases.
+    assert (rs.aliases[0].rule_id, rs.aliases[0].creator) == (alias.id, "Example Miniatures")
+    builtin = {r.id for r in session.scalars(select(Rule).where(Rule.origin == "builtin"))}
+    assert {a.rule_id for a in rs.aliases[1:]} <= builtin
     with pytest.raises(Exception):
         rs.noise_tokens = ()
 

@@ -115,3 +115,47 @@ def test_version_only_has_no_fired_rules(rules):
     # version and format come from fixed syntax and the extension, not rules; callers label them.
     t = detect_tokens("Orc_v3.stl", "stl", rules)
     assert t.version == "v3" and t.format == "stl" and t.fired == ()
+
+
+@pytest.mark.parametrize(
+    "name, support, edition, part",
+    [
+        ("DragonBust.stl", None, "bust", None),
+        ("KnightSupported.stl", "presupported", None, None),
+        ("KnightUnSupported.stl", "unsupported", None, None),
+        ("OgreLeftArm.stl", None, None, "arm_left"),
+        ("Knight_Not_Supported.stl", "unsupported", None, None),
+        ("Knight NotSupported.stl", "unsupported", None, None),
+        ("Knight non-supported.stl", "unsupported", None, None),
+        ("Knight_Supportless.stl", "unsupported", None, None),
+        ("Ogre_Base_Pressupported_32mm.stl", "presupported", "base", "base"),  # a common misspelling
+        ("STLs_Robust.stl", None, None, None),  # no split inside a word or an all-caps run
+    ],
+)
+def test_detect_tokens_camel_case_and_negation(rules, name, support, edition, part):
+    t = detect_tokens(name, "stl", rules)
+    assert (t.support, t.edition, t.part) == (support, edition, part)
+
+
+def test_camel_case_scale(rules):
+    assert detect_tokens("Goblin 32mmSupported.stl", "stl", rules).scale_mm == 32
+
+
+def test_model_stem_is_not_camel_split(rules):
+    assert model_stem("DragonBust.stl", rules) == "dragonbust"  # grouping keys must not move
+
+
+@pytest.mark.parametrize(
+    "segment, creator",
+    [
+        ("Loot Studios - 2023-04", "Loot Studios"),
+        ("OPR", "One Page Rules"),
+        ("Titan Forge", "Titan Forge"),
+        ("Looter", None),
+        ("Operator", None),
+    ],
+)
+def test_builtin_studio_aliases(rules, segment, creator):
+    cls = classify_segment(normalize_segment(segment, rules), rules)
+    names = {a.rule_id: a.creator for a in rules.aliases}
+    assert (names.get(cls.fired[0]) if cls.kind == "creator" else None) == creator

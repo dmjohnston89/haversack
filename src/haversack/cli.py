@@ -38,6 +38,9 @@ app.add_typer(support_app, name="support")
 seed_app = typer.Typer(help="Seed reference data from the curated folder.", no_args_is_help=True)
 app.add_typer(seed_app, name="seed")
 
+geometry_app = typer.Typer(help="Geometry duplicates: same shape, different file.", no_args_is_help=True)
+app.add_typer(geometry_app, name="geometry")
+
 
 @app.callback()
 def main() -> None:
@@ -793,6 +796,80 @@ def support_measure_cmd(
         typer.echo(f"Geometry ships: {verdict} (bar: presupported precision >= {SHIP_PRECISION:.0%} raw and reweighted, over at least {MIN_SHIP_CALLS} calls)")
     folder = write_reports(cfg, twin, geo, geo.rows if geo is not None else [])
     typer.echo(f"Report: {folder}")
+
+
+@geometry_app.command("scan")
+def geometry_scan_cmd(
+    limit: int | None = typer.Option(None, "--limit", help="Stop after this many files."),
+    max_mb: int = typer.Option(300, "--max-mb", help="Skip mesh files larger than this many MB."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Compute geometry signatures for hashed STL and OBJ files (reads sources only; resumable)."""
+    from haversack.meshdup.store import scan_signatures
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+
+            def progress(st) -> None:
+                typer.echo(f"  {st.done:,} files read ({st.ok:,} signed)", err=True)
+
+            try:
+                st = scan_signatures(session, cfg, limit=limit, max_bytes=max_mb * 1024**2, progress=progress)
+            except KeyboardInterrupt:
+                session.rollback()
+                typer.echo("Interrupted: progress saved; run `haversack geometry scan` again to resume.", err=True)
+                raise typer.Exit(130)
+            skipped = ", ".join(f"{k} {v:,}" for k, v in sorted(st.skipped.items())) or "none"
+            typer.echo(f"signed={st.ok:,} skipped: {skipped}; remaining={st.remaining:,}")
+    finally:
+        engine.dispose()
+
+
+@geometry_app.command("report")
+def geometry_report_cmd(
+    top: int = typer.Option(20, "--top", help="Groups to print."),
+    no_likely: bool = typer.Option(False, "--no-likely", help="Skip the likely-duplicate comparison."),
+    write_csv: bool = typer.Option(False, "--csv", help="Also write every group to a CSV under data_dir/geometry-report/."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Report different files that hold the same shape. Reads the database only; removes nothing."""
+    from haversack.meshdup.report import write_groups_csv
+    from haversack.meshdup.store import geometry_report
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            rep = geometry_report(session, likely=not no_likely)
+            session.rollback()
+    finally:
+        engine.dispose()
+
+    statuses = ", ".join(f"{k} {v:,}" for k, v in sorted(rep.by_status.items())) or "none"
+    typer.echo(f"signatures: {rep.signatures:,} ({statuses}); not yet scanned: {rep.pending:,}")
+    labels = {
+        "same_geometry": "Same triangles, different file",
+        "moved": "Same triangles, moved",
+        "likely": "Likely the same shape (check before trusting)",
+    }
+    for tier, label in labels.items():
+        tier_groups = [g for g in rep.groups if g.tier == tier]
+        n_files = sum(len(g.files) for g in tier_groups)
+        spare = sum(g.spare_bytes for g in tier_groups)
+        typer.echo(f"{label}: {len(tier_groups):,} group(s), {n_files:,} file(s), {_gb(spare)} GB beyond one copy each")
+    if rep.truncated:
+        typer.echo(f"The likely comparison stopped after {rep.comparisons:,} pairs; more may exist.")
+    for g in rep.groups[:top]:
+        typer.echo("")
+        typer.echo(f"[{labels[g.tier]}]")
+        typer.echo(_table(
+            ["file", "MB", "triangles", "copies", "path"],
+            [[f.file_id, f"{f.size / 1024**2:.1f}", f"{f.triangles:,}", f.copies, f.path] for f in g.files],
+        ))
+    if write_csv:
+        typer.echo(f"CSV: {write_groups_csv(cfg, rep)}")
 
 
 @seed_app.command("scan")

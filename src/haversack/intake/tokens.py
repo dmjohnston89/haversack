@@ -1,7 +1,9 @@
 """Variant-token detection and model-stem extraction from file names (pure, rule-driven).
 
-Matching is whole-token: text is split on non-alphanumerics (camelCase is not split), so
-"supported" never matches inside "unsupported". Multi-word literals match as consecutive tokens.
+Matching is whole-token: text is split on non-alphanumerics, so "supported" never matches inside
+"unsupported". Multi-word literals match as consecutive tokens. Variant detection also tries the
+camelCase-split form ("DragonBust" -> "Dragon Bust"); model stems are never camelCase-split, so
+grouping keys stay as they were.
 """
 
 import logging
@@ -12,6 +14,7 @@ from haversack.intake.rules import Entry, RuleSet
 
 _TOKEN = re.compile(r"[^\W_]+")
 _VERSION = re.compile(r"v\d+")
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")  # lower/digit -> upper only: "STL" and "v2" stay whole
 _TOOL_PREFIXES = frozenset({"stl", "lys", "lychee", "chitubox", "obj", "3mf"})
 
 log = logging.getLogger(__name__)
@@ -56,11 +59,12 @@ class Tokens:
     fired: tuple[int, ...] = ()  # ids of the rules behind support, scale, edition and part
 
 
-def _hit(entry: Entry, tokens: list[str], spaced: str) -> int:
-    """Position of the entry in the text (token index), or -1."""
+def _hit(entry: Entry, forms: list[tuple[list[str], str]]) -> bool:
+    """Does the entry match any (tokens, spaced text) form of the name?"""
     if entry.regex is not None:
-        return 0 if entry.regex.search(spaced) else -1
-    return find_phrase(tokens, tokenize(entry.value))
+        return any(entry.regex.search(spaced) for _, spaced in forms)
+    phrase = tokenize(entry.value)
+    return any(find_phrase(tokens, phrase) >= 0 for tokens, _ in forms)
 
 
 def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
@@ -68,6 +72,12 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
     stem = strip_extension(text, ext)
     tokens = tokenize(stem)
     spaced = stem.replace("_", " ")  # so \b in rule regexes sees "_" as a separator
+    # The name as written first, then camelCase-split: "UnSupported" must hit "unsupported" as
+    # written before "Un Supported" could hit "supported".
+    forms = [(tokens, spaced)]
+    split = _CAMEL.sub(" ", spaced)
+    if split != spaced:
+        forms.append((tokenize(split), split))
     fired: list[int] = []
 
     def note(rule_id: int) -> None:
@@ -78,7 +88,7 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
     # Unsupported markers win over supported ones.
     for want_unsupported in (True, False):
         for e in rules.support_tokens:
-            if (e.result == "unsupported") == want_unsupported and _hit(e, tokens, spaced) >= 0:
+            if (e.result == "unsupported") == want_unsupported and _hit(e, forms):
                 support = e.result
                 note(e.rule_id)
                 break
@@ -87,7 +97,9 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
 
     scale_mm = None
     for e in rules.scale_regexes:
-        m = e.regex.search(spaced) if e.regex is not None else None
+        m = None
+        if e.regex is not None:
+            m = next((hit for _, form in forms if (hit := e.regex.search(form))), None)
         if m and m.groups():
             try:
                 scale_mm = int(m.group(1))
@@ -99,7 +111,7 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
 
     edition = None
     for e in rules.edition_tokens:
-        if _hit(e, tokens, spaced) >= 0:
+        if _hit(e, forms):
             edition = e.result
             note(e.rule_id)
             break
@@ -109,7 +121,7 @@ def detect_tokens(text: str, ext: str, rules: RuleSet) -> Tokens:
     best = 0
     for e in rules.part_tokens:
         phrase = tokenize(e.value)
-        if len(phrase) > best and find_phrase(tokens, phrase) >= 0:
+        if len(phrase) > best and any(find_phrase(t, phrase) >= 0 for t, _ in forms):
             part, part_rule, best = e.result, e.rule_id, len(phrase)
     if part_rule is not None:
         note(part_rule)

@@ -213,6 +213,34 @@ match = 'literal'
 value = 'Presupports'
 role = 'noise'
 
+[[rule]]
+kind = "noise_token"
+name = "noise-not-supported"
+match = 'literal'
+value = 'Not Supported'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-non-supported"
+match = 'literal'
+value = 'Non Supported'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-supportless"
+match = 'literal'
+value = 'Supportless'
+role = 'noise'
+
+[[rule]]
+kind = "noise_token"
+name = "noise-pressupported"
+match = 'literal'
+value = 'Pressupported'
+role = 'noise'
+
 # --- bucket tokens: generic grouping folders, not model names ---
 [[rule]]
 kind = "noise_token"
@@ -367,6 +395,55 @@ facet = 'support'
 match = 'literal'
 value = 'presupports'
 result = 'presupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-pressupported"
+facet = 'support'
+match = 'literal'
+value = 'pressupported'
+result = 'presupported'
+
+# Negated forms; unsupported markers win, so "Not Supported" no longer reads as supported.
+[[rule]]
+kind = "variant_token"
+name = "support-not-supported"
+facet = 'support'
+match = 'literal'
+value = 'not supported'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-non-supported"
+facet = 'support'
+match = 'literal'
+value = 'non supported'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-un-supported"
+facet = 'support'
+match = 'literal'
+value = 'un supported'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-not-presupported"
+facet = 'support'
+match = 'literal'
+value = 'not presupported'
+result = 'unsupported'
+
+[[rule]]
+kind = "variant_token"
+name = "support-supportless"
+facet = 'support'
+match = 'literal'
+value = 'supportless'
+result = 'unsupported'
 
 [[rule]]
 kind = "variant_token"
@@ -702,3 +779,181 @@ kind = "normalize"
 name = "creator-patreon-dash"
 op = 'creator_pattern'
 pattern = '^patreon\s*-\s*(?P<name>.+)$'
+
+# --- well-known studios: lowest-precedence creator aliases (a seed or correction alias wins) ---
+# Full names match a folder that starts with them; abbreviations only a folder that is exactly them.
+# No bare "loot": a folder of treasure is called that too.
+[[rule]]
+kind = "creator_alias"
+name = "studio-loot-studios"
+pattern = "loot studios"
+pattern_type = 'prefix'
+creator = "Loot Studios"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-titan-forge"
+pattern = "titan forge"
+pattern_type = 'prefix'
+creator = "Titan Forge"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-titanforge"
+pattern = "titanforge"
+pattern_type = 'prefix'
+creator = "Titan Forge"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-archvillain-games"
+pattern = "archvillain games"
+pattern_type = 'prefix'
+creator = "Archvillain Games"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-archvillain"
+pattern = "archvillain"
+pattern_type = 'prefix'
+creator = "Archvillain Games"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-one-page-rules"
+pattern = "one page rules"
+pattern_type = 'prefix'
+creator = "One Page Rules"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-onepagerules"
+pattern = "onepagerules"
+pattern_type = 'prefix'
+creator = "One Page Rules"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-opr"
+pattern = "opr"
+pattern_type = 'exact'
+creator = "One Page Rules"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-mini-monster-mayhem"
+pattern = "mini monster mayhem"
+pattern_type = 'prefix'
+creator = "Mini Monster Mayhem"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-artisan-guild"
+pattern = "artisan guild"
+pattern_type = 'prefix'
+creator = "Artisan Guild"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-cast-n-play"
+pattern = "cast n play"
+pattern_type = 'prefix'
+creator = "Cast n Play"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-cast-n-play-apostrophes"
+pattern = "cast'n'play"
+pattern_type = 'prefix'
+creator = "Cast n Play"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-castnplay"
+pattern = "castnplay"
+pattern_type = 'prefix'
+creator = "Cast n Play"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-dragon-trappers-lodge"
+pattern = "dragon trappers lodge"
+pattern_type = 'prefix'
+creator = "Dragon Trappers Lodge"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-dtl"
+pattern = "dtl"
+pattern_type = 'exact'
+creator = "Dragon Trappers Lodge"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-printed-obsession"
+pattern = "printed obsession"
+pattern_type = 'prefix'
+creator = "Printed Obsession"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-the-printing-goes-ever-on"
+pattern = "the printing goes ever on"
+pattern_type = 'prefix'
+creator = "The Printing Goes Ever On"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-printing-goes-ever-on"
+pattern = "printing goes ever on"
+pattern_type = 'prefix'
+creator = "The Printing Goes Ever On"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-tpgeo"
+pattern = "tpgeo"
+pattern_type = 'exact'
+creator = "The Printing Goes Ever On"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-bite-the-bullet"
+pattern = "bite the bullet"
+pattern_type = 'prefix'
+creator = "Bite the Bullet"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-btb"
+pattern = "btb"
+pattern_type = 'exact'
+creator = "Bite the Bullet"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-white-werewolf-tavern"
+pattern = "white werewolf tavern"
+pattern_type = 'prefix'
+creator = "White Werewolf Tavern"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-wwt"
+pattern = "wwt"
+pattern_type = 'exact'
+creator = "White Werewolf Tavern"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-realm3d"
+pattern = "realm3d"
+pattern_type = 'prefix'
+creator = "Realm3D"
+
+[[rule]]
+kind = "creator_alias"
+name = "studio-realm-3d"
+pattern = "realm 3d"
+pattern_type = 'prefix'
+creator = "Realm3D"
