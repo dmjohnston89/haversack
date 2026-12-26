@@ -51,6 +51,19 @@ def _pending(session: Session):
     )
 
 
+def signature_values(tris: np.ndarray) -> dict | None:
+    """The signature columns for one mesh's triangles, or None when it has no usable triangle."""
+    ghash = geometry_hash(tris)
+    fp = fingerprint(tris) if ghash is not None else None
+    if ghash is None or fp is None:
+        return None
+    return {
+        "geometry_hash": ghash, "centered_hash": centered_hash(tris), "triangles": fp.triangles,
+        "size_x": fp.size[0], "size_y": fp.size[1], "size_z": fp.size[2],
+        "area": fp.area, "volume": fp.volume, "d2": fp.d2.tobytes(), "radial": fp.radial.tobytes(),
+    }
+
+
 def compute_signature(session: Session, config: Config, f: File, max_bytes: int, max_triangles: int) -> dict:
     """Column values of the File's MeshSignature. Never raises for a bad or missing file."""
     row: dict = {"file_id": f.id, "version": SIGNATURE_VERSION, "status": "ok", "error": None}
@@ -67,19 +80,12 @@ def compute_signature(session: Session, config: Config, f: File, max_bytes: int,
     except (OSError, ValueError, MemoryError) as exc:
         return {**row, "status": "unreadable", "error": f"{type(exc).__name__}: {exc}"}
     try:
-        ghash = geometry_hash(tris)
-        fp = fingerprint(tris) if ghash is not None else None
-        chash = centered_hash(tris) if fp is not None else None
+        values = signature_values(tris)
     except MemoryError as exc:
         return {**row, "status": "too_large", "error": f"{type(exc).__name__}: {exc}"}
-    if ghash is None or fp is None:
+    if values is None:
         return {**row, "status": "empty"}
-    return {
-        **row,
-        "geometry_hash": ghash, "centered_hash": chash, "triangles": fp.triangles,
-        "size_x": fp.size[0], "size_y": fp.size[1], "size_z": fp.size[2],
-        "area": fp.area, "volume": fp.volume, "d2": fp.d2.tobytes(), "radial": fp.radial.tobytes(),
-    }
+    return {**row, **values}
 
 
 def scan_signatures(
@@ -170,13 +176,14 @@ class GeoReport:
     truncated: bool  # the likely tier stopped at max_comparisons
 
 
-def _live_files(session: Session) -> dict[int, tuple[str, int]]:
-    """file_id -> (best "<root>:<rel path>", live copy count), enabled roots only."""
+def _live_files(session: Session, table=MeshSignature) -> dict[int, tuple[str, int]]:
+    """file_id -> (best "<root>:<rel path>", live copy count) of the files with an "ok" row in
+    `table`, enabled roots only."""
     rows = session.execute(
         select(Location.file_id, SourceRoot.name, Location.rel_path, Location.member_path)
         .join(SourceRoot, SourceRoot.id == Location.root_id)
-        .join(MeshSignature, MeshSignature.file_id == Location.file_id)
-        .where(Location.missing.is_(False), SourceRoot.enabled.is_(True), MeshSignature.status == "ok")
+        .join(table, table.file_id == Location.file_id)
+        .where(Location.missing.is_(False), SourceRoot.enabled.is_(True), table.status == "ok")
         .order_by(Location.is_leftover, Location.priority.desc(), Location.id)
     )
     out: dict[int, tuple[str, int]] = {}
@@ -187,7 +194,7 @@ def _live_files(session: Session) -> dict[int, tuple[str, int]]:
     return out
 
 
-def _fingerprint_of(sig: MeshSignature) -> Fingerprint:
+def _fingerprint_of(sig) -> Fingerprint:
     return Fingerprint(
         triangles=sig.triangles or 0,
         size=(sig.size_x or 0.0, sig.size_y or 0.0, sig.size_z or 0.0),

@@ -62,7 +62,7 @@ def test_migration_creates_tables(tmp_path):
         "id", "kind", "key", "name", "role", "parent_id", "status", "merged_into_id", "applied_id", "data", "edited",
     }
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0007"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0008"
 
 
 def test_category_source_defaults_manual(tmp_path):

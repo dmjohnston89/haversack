@@ -108,6 +108,44 @@ class MeshSignature(Base):
     )
 
 
+class SceneSignature(Base):
+    """One row per scanned slicer scene File (a Lychee .lys): what was found inside it."""
+
+    __tablename__ = "scene_signature"
+
+    file_id: Mapped[int] = mapped_column(ForeignKey("file.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String)  # see MESH_SIGNATURE_STATUSES
+    error: Mapped[str | None] = mapped_column(Text)
+    meshes: Mapped[int] = mapped_column(Integer, default=0)  # model meshes signed (see SceneMesh)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)  # mesh blobs that could not be read
+    helpers: Mapped[int] = mapped_column(Integer, default=0)  # hollowing helper meshes, never models
+    has_preview: Mapped[bool] = mapped_column(Boolean, default=False)
+    computed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+
+class SceneMesh(Base):
+    """The signature of one model mesh stored inside a scene File. Same columns as MeshSignature."""
+
+    __tablename__ = "scene_mesh"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    file_id: Mapped[int] = mapped_column(ForeignKey("scene_signature.file_id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String)  # the blob's name inside the scene
+    geometry_hash: Mapped[str] = mapped_column(String)
+    centered_hash: Mapped[str | None] = mapped_column(String)
+    triangles: Mapped[int] = mapped_column(Integer)
+    size_x: Mapped[float] = mapped_column(Float)
+    size_y: Mapped[float] = mapped_column(Float)
+    size_z: Mapped[float] = mapped_column(Float)
+    area: Mapped[float] = mapped_column(Float)
+    volume: Mapped[float] = mapped_column(Float)
+    d2: Mapped[bytes] = mapped_column(LargeBinary)
+    radial: Mapped[bytes] = mapped_column(LargeBinary)
+
+    __table_args__ = (Index("ix_scene_mesh_file_id", file_id),)
+
+
 class ScanRun(Base):
     __tablename__ = "scan_run"
 

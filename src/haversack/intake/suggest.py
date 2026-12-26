@@ -31,6 +31,7 @@ RELEASE_CONF = 0.7
 RESIN, FDM, EITHER = 0.8, 0.7, 0.5
 THUMBNAIL = 0.6
 THUMBNAIL_3MF = 0.5  # the slicer's own preview inside a 3MF, used only when no image is found
+THUMBNAIL_LYS = 0.45  # the preview inside a Lychee scene (shows supports), after a 3MF's
 NO_CREATOR_FACTOR = 0.9
 CATEGORY_CURATED, PURCHASED_CURATED, CREATOR_HASH = 0.8, 0.8, 0.7
 CATEGORY_KEYWORD = 0.4
@@ -376,6 +377,7 @@ def compute(session: Session, model: Model, rules: RuleSet, config: Config | Non
     presupported_rule: int | None = None  # the first presupported file's support rule
     seen_presupported = False
     project_3mf: Location | None = None  # first 3MF file, for its embedded preview
+    project_lys: Location | None = None  # first Lychee scene, likewise
     model_folders: list[tuple[int, str]] = []  # (root id, model folder path) per file
     for vf, variant, loc in rows:
         # Skip the scope prefix folders exactly as grouping did (the key's root part is "<root>/<prefix>").
@@ -410,6 +412,8 @@ def compute(session: Session, model: Model, rules: RuleSet, config: Config | Non
         fmt = (vf.format or loc.ext or "").lower()
         if fmt == "3mf" and project_3mf is None and loc.file_id is not None:
             project_3mf = loc
+        if fmt == "lys" and project_lys is None and loc.file_id is not None:
+            project_lys = loc
         if variant.support == "presupported" and not seen_presupported:
             seen_presupported = True
             presupported_rule = analyzer.tokens(segs, filename, loc.ext).support_rule
@@ -465,6 +469,9 @@ def compute(session: Session, model: Model, rules: RuleSet, config: Config | Non
     elif project_3mf is not None:
         drafts.append(Draft("thumbnail", project_3mf.file_id, THUMBNAIL_3MF, ids.get("thumbnail_3mf"),
                             f'Thumbnail from the preview inside 3MF "{_display_path(project_3mf)}"'))
+    elif project_lys is not None:
+        drafts.append(Draft("thumbnail", project_lys.file_id, THUMBNAIL_LYS, ids.get("thumbnail_lys"),
+                            f'Thumbnail from the preview inside Lychee scene "{_display_path(project_lys)}"'))
     if config is not None:
         category = _curated_category(session, config, model_folders, ids)
         if category is not None:

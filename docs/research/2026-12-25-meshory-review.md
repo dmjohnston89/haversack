@@ -20,7 +20,7 @@ Date: 2026-12-25. Reviewed: Meshory Desktop 1.16.0, a commercial desktop library
 | Moved-copy hash | `meshdup/signature.py` | Same. |
 | Likely-duplicate shape fingerprint | `meshdup/signature.py` | Same. |
 | Versioned derived data | `mesh_signature.version` | A signature older than `SIGNATURE_VERSION` is recomputed on the next scan. |
-| Lychee scene reader | `meshdup/lys.py` | Spike: a tested library module, not wired into scanning yet. |
+| Lychee scene reader | `meshdup/lys.py`, `meshdup/scenes.py` | Built and tested; wired into `haversack geometry scan`, with `haversack geometry scenes` to report the links (added 2026-12-26). |
 
 ## Geometry duplicates
 
@@ -53,7 +53,13 @@ A `.lys` file can be opened, and it holds the model meshes.
 - **Other blobs:** some scenes hold small extra blobs in a layout the reader does not know. They are reported as skipped.
 - **Left alone:** `scene.bin`, which holds placement and supports, is stored in a protected form. Haversack does not decode it. A scene's support state still comes from names and twins.
 
-**Next step if wanted:** sign the meshes inside `.lys` files during `geometry scan`, so a scene links to its model automatically, and use the embedded preview as a thumbnail.
+**Wired in (2026-12-26):**
+
+- `haversack geometry scan` now also signs the model meshes inside each `.lys` file (`--no-scenes` skips them). Results are stored per scene and per mesh, and the scan resumes like the mesh scan.
+- `haversack geometry scenes` lists, for each scene, the mesh files its meshes match: same triangles, same triangles moved, or likely the same shape. `--csv` writes every row.
+- The scene's embedded preview is served like a 3MF's. It is suggested as a model's thumbnail when the model has no image and no 3MF preview, and `haversack inbox fill-thumbnails` uses it too.
+- **Check on real files:** ten scenes from four library folders were scanned with the STL files beside them (about 1 GB, 91 seconds over the share). All four scenes whose unsupported STL was in the folder matched it on the likely tier. The other six sat in a folder holding only pre-supported STLs; they matched nothing, which is correct, because the scene holds the bare model. Five scenes also held a small blob in a layout the reader does not know.
+- **Not built:** nothing yet acts on a link. A match is a report line, not a relation between records.
 
 ## Worth borrowing later
 
