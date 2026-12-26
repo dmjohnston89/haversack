@@ -736,6 +736,11 @@ op = 'thumbnail_3mf'
 
 [[rule]]
 kind = "normalize"
+name = "thumbnail-lys"
+op = 'thumbnail_lys'
+
+[[rule]]
+kind = "normalize"
 name = "support-twin"
 op = 'support_twin'
 

@@ -359,7 +359,7 @@ export interface paths {
         };
         /**
          * File Content
-         * @description An image file's bytes, or for a 3MF project the preview image stored inside it.
+         * @description An image file's bytes, or for a 3MF or Lychee project the preview image stored inside it.
          */
         get: operations["file_content_api_files__file_id__content_get"];
         put?: never;

@@ -618,9 +618,10 @@ def consolidate_status(
 def inbox_fill_thumbnails_cmd(
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
 ) -> None:
-    """Give accepted models without a thumbnail the preview inside one of their 3MF files.
+    """Give accepted models without a thumbnail the preview inside one of their 3MF or Lychee files.
 
-    Only empty thumbnails are filled, only from a 3MF that has a preview; sources are only read.
+    Only empty thumbnails are filled, only from a project file that has a preview (a 3MF first);
+    sources are only read.
     "Undo last" in the inbox reverses it.
     """
     import sqlite3
@@ -629,7 +630,7 @@ def inbox_fill_thumbnails_cmd(
 
     from haversack.db.models import File, Location, Model, Variant, VariantFile
     from haversack.intake import actions
-    from haversack.intake.preview3mf import embedded_preview
+    from haversack.intake.previews import PREVIEW_EXTS, project_preview
     from haversack.sources.locate import file_paths
     from haversack.sources.readonly import open_ro
 
@@ -638,22 +639,23 @@ def inbox_fill_thumbnails_cmd(
     try:
         with session_factory(engine)() as session:
             rows = session.execute(
-                select(Model.id, VariantFile.file_id)
+                select(Model.id, VariantFile.file_id, VariantFile.format)
                 .join(Variant, Variant.model_id == Model.id)
                 .join(VariantFile, VariantFile.variant_id == Variant.id)
                 .join(Location, Location.id == VariantFile.location_id)
-                .where(Model.status == "accepted", Model.thumbnail_file_id.is_(None), VariantFile.format == "3mf")
+                .where(Model.status == "accepted", Model.thumbnail_file_id.is_(None), VariantFile.format.in_(PREVIEW_EXTS))
                 .order_by(Model.id, Location.id)
             ).all()
+            rows.sort(key=lambda r: (r[0], PREVIEW_EXTS.index(r[2])))  # stable: a 3MF before a scene
             picks: dict[int, int] = {}
-            for model_id, file_id in rows:  # reads sources before taking the write lock
+            for model_id, file_id, fmt in rows:  # reads sources before taking the write lock
                 if model_id in picks:
                     continue
                 f = session.get(File, file_id)
                 for path in file_paths(session, cfg, f) if f is not None else ():
                     try:
                         with open_ro(path) as fh:
-                            if embedded_preview(fh) is not None:
+                            if project_preview(fh, fmt) is not None:
                                 picks[model_id] = file_id
                     except OSError:
                         continue
@@ -800,29 +802,36 @@ def support_measure_cmd(
 
 @geometry_app.command("scan")
 def geometry_scan_cmd(
-    limit: int | None = typer.Option(None, "--limit", help="Stop after this many files."),
-    max_mb: int = typer.Option(300, "--max-mb", help="Skip mesh files larger than this many MB."),
+    limit: int | None = typer.Option(None, "--limit", help="Stop after this many files of each sort."),
+    max_mb: int = typer.Option(300, "--max-mb", help="Skip files larger than this many MB."),
+    no_scenes: bool = typer.Option(False, "--no-scenes", help="Skip the meshes inside Lychee scenes (.lys)."),
     config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
 ) -> None:
-    """Compute geometry signatures for hashed STL and OBJ files (reads sources only; resumable)."""
+    """Compute geometry signatures for hashed STL and OBJ files, and for the meshes inside Lychee
+    scenes (reads sources only; resumable)."""
+    from haversack.meshdup.scenes import scan_scenes
     from haversack.meshdup.store import scan_signatures
 
     cfg = load_config(config)
     engine = init_db(cfg)
+    passes = [("mesh files", "files", scan_signatures)]
+    if not no_scenes:
+        passes.append(("Lychee scenes", "scenes", scan_scenes))
     try:
         with session_factory(engine)() as session:
+            for label, noun, scan in passes:
 
-            def progress(st) -> None:
-                typer.echo(f"  {st.done:,} files read ({st.ok:,} signed)", err=True)
+                def progress(st, noun=noun) -> None:
+                    typer.echo(f"  {st.done:,} {noun} read ({st.ok:,} signed)", err=True)
 
-            try:
-                st = scan_signatures(session, cfg, limit=limit, max_bytes=max_mb * 1024**2, progress=progress)
-            except KeyboardInterrupt:
-                session.rollback()
-                typer.echo("Interrupted: progress saved; run `haversack geometry scan` again to resume.", err=True)
-                raise typer.Exit(130)
-            skipped = ", ".join(f"{k} {v:,}" for k, v in sorted(st.skipped.items())) or "none"
-            typer.echo(f"signed={st.ok:,} skipped: {skipped}; remaining={st.remaining:,}")
+                try:
+                    st = scan(session, cfg, limit=limit, max_bytes=max_mb * 1024**2, progress=progress)
+                except KeyboardInterrupt:
+                    session.rollback()
+                    typer.echo("Interrupted: progress saved; run `haversack geometry scan` again to resume.", err=True)
+                    raise typer.Exit(130)
+                skipped = ", ".join(f"{k} {v:,}" for k, v in sorted(st.skipped.items())) or "none"
+                typer.echo(f"{label}: signed={st.ok:,} skipped: {skipped}; remaining={st.remaining:,}")
     finally:
         engine.dispose()
 
@@ -870,6 +879,48 @@ def geometry_report_cmd(
         ))
     if write_csv:
         typer.echo(f"CSV: {write_groups_csv(cfg, rep)}")
+
+
+@geometry_app.command("scenes")
+def geometry_scenes_cmd(
+    top: int = typer.Option(20, "--top", help="Scenes to print."),
+    no_likely: bool = typer.Option(False, "--no-likely", help="Match on equal triangles only."),
+    write_csv: bool = typer.Option(False, "--csv", help="Also write every scene mesh to a CSV under data_dir/geometry-report/."),
+    config: Path | None = typer.Option(None, "--config", help="Path to haversack.toml."),
+) -> None:
+    """Report which mesh files each scanned Lychee scene was built from. Reads the database only."""
+    from haversack.meshdup.report import write_scenes_csv
+    from haversack.meshdup.scenes import scene_report
+
+    cfg = load_config(config)
+    engine = init_db(cfg)
+    try:
+        with session_factory(engine)() as session:
+            rep = scene_report(session, likely=not no_likely)
+            session.rollback()
+    finally:
+        engine.dispose()
+
+    statuses = ", ".join(f"{k} {v:,}" for k, v in sorted(rep.by_status.items())) or "none"
+    typer.echo(f"scenes: {sum(rep.by_status.values()):,} ({statuses}); not yet scanned: {rep.pending:,}")
+    with_match = sum(1 for s in rep.scenes if s.matched)
+    typer.echo(f"meshes inside scenes: {rep.meshes:,}; matched to a mesh file: {rep.matched:,} "
+               f"({with_match:,} of {len(rep.scenes):,} scenes have a match)")
+    tiers = {"same_geometry": "same", "moved": "moved", "likely": "likely"}
+    for s in rep.scenes[:top]:
+        typer.echo("")
+        note = f", {s.skipped} unreadable" if s.skipped else ""
+        typer.echo(f"[scene {s.file_id}] {s.path} ({s.matched}/{len(s.meshes)} matched{note})")
+        rows = []
+        for m in s.meshes:
+            if not m.matches:
+                rows.append([m.name, f"{m.triangles:,}", "-", "", ""])
+            for match in m.matches:
+                rows.append([m.name, f"{m.triangles:,}", tiers[match.tier], match.file.file_id, match.file.path])
+        if rows:
+            typer.echo(_table(["mesh", "triangles", "match", "file", "path"], rows))
+    if write_csv:
+        typer.echo(f"CSV: {write_scenes_csv(cfg, rep)}")
 
 
 @seed_app.command("scan")

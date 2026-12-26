@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import BinaryIO
 
 import numpy as np
 
 MANIFEST_WINDOW = 2 * 1024 * 1024
 MAX_ENTRIES = 20_000
 DEFAULT_MAX_TRIANGLES = 10_000_000
+MAX_PREVIEW_BYTES = 8 * 1024 * 1024  # a preview is a small PNG; anything bigger is refused unread
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 class LysError(ValueError):
@@ -73,9 +76,13 @@ def _manifest(data: bytes) -> dict:
     raise LysError("no mangoFiles manifest found")
 
 
-def read_entries(data: bytes) -> list[LysEntry]:
-    """The blobs the manifest declares, in manifest order, with absolute offsets."""
+def read_entries(data: bytes, total: int | None = None) -> list[LysEntry]:
+    """The blobs the manifest declares, in manifest order, with absolute offsets.
+
+    `data` may be only the start of the file when `total`, the whole file's length, is given.
+    """
     table = _manifest(data)
+    total = len(data) if total is None else total
     if len(table) > MAX_ENTRIES:
         raise LysError("too many entries")
     spans: list[tuple[str, int, int]] = []
@@ -91,7 +98,7 @@ def read_entries(data: bytes) -> list[LysEntry]:
     if not spans:
         raise LysError("empty manifest")
     extent = max(offset + size for _, offset, size in spans)
-    base = len(data) - extent  # the payload is packed against the end of the file
+    base = total - extent  # the payload is packed against the end of the file
     if base < 0:
         raise LysError("manifest describes more data than the file holds")
     return [LysEntry(name, base + offset, size) for name, offset, size in spans]
@@ -186,6 +193,27 @@ def read_lys(data: bytes, max_triangles: int = DEFAULT_MAX_TRIANGLES) -> LysCont
             meshes.append(LysMesh(entry.name, tris))
         elif preview is None and entry.name.lower().endswith(".png"):
             blob = data[entry.offset : entry.offset + entry.size]
-            if blob[:8] == b"\x89PNG\r\n\x1a\n":
+            if blob[:8] == PNG_MAGIC:
                 preview = blob
     return LysContents(meshes, skipped, has_scene, helpers, preview)
+
+
+def embedded_preview(fh: BinaryIO) -> tuple[str, bytes] | None:
+    """(media type, image bytes) of the scene's PNG preview, or None when there is none or it can't
+    be read. Reads only the manifest and the preview itself, not the meshes."""
+    try:
+        total = fh.seek(0, 2)
+        fh.seek(0)
+        entries = read_entries(fh.read(MANIFEST_WINDOW), total)
+        for entry in entries:
+            if entry.kind != "other" or not entry.name.lower().endswith(".png"):
+                continue
+            if not len(PNG_MAGIC) <= entry.size <= MAX_PREVIEW_BYTES:
+                continue
+            fh.seek(entry.offset)
+            blob = fh.read(entry.size)
+            if len(blob) == entry.size and blob[:8] == PNG_MAGIC:
+                return "image/png", blob
+    except (LysError, OSError, ValueError):
+        return None
+    return None

@@ -24,7 +24,7 @@ from haversack.db.models import (
 )
 from haversack.intake import actions, suggest
 from haversack.intake.analyze import Analyzer, split_scope_key
-from haversack.intake.preview3mf import embedded_preview
+from haversack.intake.previews import PREVIEW_EXTS, project_preview
 from haversack.intake.rules import active_rules
 from haversack.intake.stats import inbox_stats
 from haversack.jobs.queue import enqueue
@@ -454,20 +454,20 @@ _IMAGE_HEADERS = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Opti
 
 @router.get("/files/{file_id}/content")
 def file_content(file_id: int, request: Request, session: SessionDep) -> Response:
-    """An image file's bytes, or for a 3MF project the preview image stored inside it."""
+    """An image file's bytes, or for a 3MF or Lychee project the preview image stored inside it."""
     f = session.get(File, file_id)
     ext = (f.ext or "").lower() if f is not None else ""
-    if f is not None and ext == "3mf":
+    if f is not None and ext in PREVIEW_EXTS:
         for path in file_paths(session, request.app.state.config, f):
             try:
                 with open_ro(path) as fh:
-                    found = embedded_preview(fh)
+                    found = project_preview(fh, ext)
             except OSError:
                 continue  # try another copy
             if found is not None:
                 return Response(found[1], media_type=found[0], headers=_IMAGE_HEADERS)
             break  # every copy has the same bytes, so none has a preview
-        raise HTTPException(404, "no preview in this 3MF")
+        raise HTTPException(404, "no preview in this project file")
     media = IMAGE_TYPES.get(ext)
     if f is None or f.kind != "image" or media is None:
         raise HTTPException(404, "no such image")
