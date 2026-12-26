@@ -228,6 +228,7 @@ WRITER_ALLOWLIST = {
     "db/engine.py",  # creates data_dir and the database file
     "db/backup.py",  # online database backups under data_dir/backups
     "support/report.py",  # measurement reports under data_dir/support-measure
+    "meshdup/report.py",  # geometry-duplicate reports under data_dir/geometry-report
 }
 
 

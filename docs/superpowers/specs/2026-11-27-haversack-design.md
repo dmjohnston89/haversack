@@ -306,7 +306,7 @@ AI assist is off by default. Haversack is fully usable without it. It uses the C
 ## 10. Print plates and campaigns
 
 - Sliced files in `Plates\`, in consolidated S: folders, and on the NAS become Plates. Name parsing suggests campaign and chapter (`TSO_Ch_7_Behir.ctb` → TSO, Chapter 7, model "Behir") and model links (by name match against accepted models). The owner confirms them in a plate-review view, which reuses the inbox components.
-- Parse sliced-file headers for print time, layer count and the embedded preview image where the format is documented (CTB/cbddlp have known headers). *Uncertain:* whether `.chitubox` and `.lys` project files can be opened to find which meshes they contain, so plates can be hash-linked to library files automatically. The builder should investigate in milestone 7 and fall back to name matching plus manual linking.
+- Parse sliced-file headers for print time, layer count and the embedded preview image where the format is documented (CTB/cbddlp have known headers). *Uncertain:* whether `.chitubox` and `.lys` project files can be opened to find which meshes they contain, so plates can be hash-linked to library files automatically. The builder should investigate in milestone 7 and fall back to name matching plus manual linking. *Answered for `.lys` on 2026-12-25:* the meshes can be read and matched to library files by shape; see `docs/research/2026-12-25-meshory-review.md`. `.chitubox` is still open.
 - Plate page: preview, linked models and variants, campaign/chapter, print log entries. Campaign page: chapters → plates → models. This answers "what did I put on the Chapter 7 plates?"
 
 ## 11. Deployment

@@ -2,7 +2,9 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import (
+    JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, func, text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from haversack.db.types import UTCDateTime
@@ -72,6 +74,37 @@ class Location(Base):
         Index("ix_location_file_id", file_id),
         Index("ix_location_size_quick_fp", size, quick_fp),
         Index("ix_location_root_missing", root_id, missing),
+    )
+
+
+MESH_SIGNATURE_STATUSES = ("ok", "empty", "too_large", "unreadable", "unavailable")
+
+
+class MeshSignature(Base):
+    """Derived from a mesh File's triangles (see meshdup/signature.py); recomputed when `version` is old."""
+
+    __tablename__ = "mesh_signature"
+
+    file_id: Mapped[int] = mapped_column(ForeignKey("file.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String)  # see MESH_SIGNATURE_STATUSES
+    error: Mapped[str | None] = mapped_column(Text)
+    geometry_hash: Mapped[str | None] = mapped_column(String)
+    centered_hash: Mapped[str | None] = mapped_column(String)
+    triangles: Mapped[int | None] = mapped_column(Integer)
+    size_x: Mapped[float | None] = mapped_column(Float)
+    size_y: Mapped[float | None] = mapped_column(Float)
+    size_z: Mapped[float | None] = mapped_column(Float)
+    area: Mapped[float | None] = mapped_column(Float)
+    volume: Mapped[float | None] = mapped_column(Float)
+    d2: Mapped[bytes | None] = mapped_column(LargeBinary)  # float32 histogram
+    radial: Mapped[bytes | None] = mapped_column(LargeBinary)  # float32 histogram
+    computed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+    __table_args__ = (
+        Index("ix_mesh_signature_geometry_hash", geometry_hash),
+        Index("ix_mesh_signature_centered_hash", centered_hash),
+        Index("ix_mesh_signature_volume", volume),
     )
 
 
